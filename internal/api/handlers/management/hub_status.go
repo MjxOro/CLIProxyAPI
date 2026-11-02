@@ -1,0 +1,111 @@
+package management
+
+import (
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/hubstats"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+)
+
+// hubExpiringSoon is how far ahead a credential that cannot refresh itself is flagged.
+const hubExpiringSoon = 7 * 24 * time.Hour
+
+// Hub health values, most urgent first.
+const (
+	hubHealthSignIn   = "sign_in"
+	hubHealthExpiring = "expiring"
+	hubHealthLimited  = "limited"
+	hubHealthOK       = "ok"
+	hubHealthDisabled = "disabled"
+)
+
+// GetHubStatus returns one dashboard view: every credential with its health, parsed
+// subscription windows and token usage, plus the client keys (machines) using the proxy.
+func (h *Handler) GetHubStatus(c *gin.Context) {
+	if h == nil || h.authManager == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth manager is not available"})
+		return
+	}
+	now := time.Now().UTC()
+	activity := hubstats.Default().Snapshot()
+	quota := authFileQuotaContext{v8: true}
+
+	accounts := make([]gin.H, 0)
+	for _, auth := range h.authManager.List() {
+		if !isAuthFileListable(auth) {
+			continue
+		}
+		entry := h.buildAuthFileEntry(auth, quota)
+		if entry == nil {
+			continue
+		}
+		windows := coreauth.ObservedQuotaWindows(auth.Provider, auth.Quota, now)
+		health, detail := hubCredentialHealth(auth, windows, now)
+		entry["health"] = health
+		entry["health_detail"] = detail
+		entry["quota_windows"] = windows
+		entry["token_usage"] = activity.Accounts[auth.ID]
+		accounts = append(accounts, entry)
+	}
+	sort.SliceStable(accounts, func(i, j int) bool {
+		pi, _ := accounts[i]["provider"].(string)
+		pj, _ := accounts[j]["provider"].(string)
+		if pi != pj {
+			return pi < pj
+		}
+		ni, _ := accounts[i]["name"].(string)
+		nj, _ := accounts[j]["name"].(string)
+		return ni < nj
+	})
+
+	c.JSON(http.StatusOK, gin.H{
+		"generated_at": now,
+		"accounts":     accounts,
+		"machines":     activity.Clients,
+		"rejected":     activity.Rejected,
+	})
+}
+
+// hubCredentialHealth classifies a credential for the dashboard.
+func hubCredentialHealth(auth *coreauth.Auth, windows []coreauth.QuotaWindow, now time.Time) (string, string) {
+	if auth.Disabled || auth.Status == coreauth.StatusDisabled {
+		return hubHealthDisabled, "Disabled"
+	}
+	if auth.RequiresSignIn || coreauth.HasUnauthorizedAuthFailure(auth) {
+		return hubHealthSignIn, "Sign in again: the login was rejected and cannot refresh itself"
+	}
+	if exp, ok := auth.AccessTokenExpirationTime(); ok && !exp.IsZero() && !hubHasRefreshToken(auth) {
+		if !exp.After(now) {
+			return hubHealthSignIn, "Token expired and has no refresh token"
+		}
+		if exp.Sub(now) < hubExpiringSoon {
+			return hubHealthExpiring, "Token expires " + exp.UTC().Format(time.RFC3339) + " and cannot refresh itself"
+		}
+	}
+	for _, window := range windows {
+		if window.Exhausted {
+			detail := window.Name + " limit reached"
+			if window.ResetsAt != nil {
+				detail += ", resets " + window.ResetsAt.Format(time.RFC3339)
+			}
+			return hubHealthLimited, detail
+		}
+	}
+	if auth.NextRetryAfter.After(now) {
+		return hubHealthLimited, "Cooling down until " + auth.NextRetryAfter.UTC().Format(time.RFC3339)
+	}
+	return hubHealthOK, ""
+}
+
+func hubHasRefreshToken(auth *coreauth.Auth) bool {
+	for _, key := range []string{"refresh_token", "refreshToken"} {
+		if value, ok := auth.Metadata[key].(string); ok && strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
+}
