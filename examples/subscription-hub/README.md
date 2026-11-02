@@ -4,13 +4,14 @@ One always-on machine at home holds every subscription login (Claude Pro/Max, Ch
 Kimi Code, ...), keeps the tokens fresh, and serves a single endpoint. Every other machine
 points Claude Code or Codex at that endpoint instead of logging in itself.
 
-This fork adds three things on top of upstream CLIProxyAPI for this setup:
+This fork adds four things on top of upstream CLIProxyAPI for this setup:
 
 | Feature | What it does |
 | --- | --- |
 | `routing.strategy: soonest-reset` | Spends the account whose weekly window resets first. Quota left in a window when it resets is lost, so the account that resets tomorrow is burned before the one that resets in four days. An account with a used-up 5h or weekly window drops to the back until it resets. |
 | `-claude-setup-token` | Stores a long-lived (about one year) inference token from `claude setup-token`. It has no refresh token, so nothing rotates and nothing has to be re-authorized until it expires. |
 | `-claude-import <dir>` | Imports an existing Claude Code login from a config directory (`~/.claude`, or any `CLAUDE_CONFIG_DIR`), including the macOS keychain. |
+| `/hub.html` dashboard | Phone-friendly status page: each account's health (OK, limited, expiring, needs sign-in), 5h and weekly usage with reset times, token and cache usage, and which machines use the hub. |
 
 Upstream already provides the rest: automatic token refresh while the service runs, failover
 to the next account on a 429, and cooldown of a used-up account until the reset its rate-limit
@@ -32,8 +33,13 @@ mkdir -p ~/.cli-proxy-api && chmod 700 ~/.cli-proxy-api
 cp examples/subscription-hub/config.yaml ~/.cli-proxy-api/config.yaml
 ```
 
-Edit `~/.cli-proxy-api/config.yaml`: replace `your-api-key-1` with a random key
-(`openssl rand -hex 24`). Until you do, the proxy API refuses requests.
+Edit `~/.cli-proxy-api/config.yaml`:
+
+- `management.secret-key`: a random value (`openssl rand -hex 24`). It unlocks the dashboard,
+  the management panel and browser logins.
+- `access.api-keys`: one key per machine, starting with the machine name, for example
+  `laptop-$(openssl rand -hex 16)`. The dashboard identifies machines by that prefix. Until the
+  template value is replaced, the proxy API refuses requests.
 
 Run it as a user service so it survives logouts and reboots. Token refresh only happens while
 the process runs:
@@ -76,12 +82,19 @@ hub -claude-setup-token -claude-label work
 The token is its own grant: the account's other Claude Code logins keep working, and the hub
 never has to refresh it. Repeat `claude setup-token` before it expires.
 
-**B. OAuth login on the hub.** The proxy owns the login and refreshes it about every four hours.
-On a headless hub, tunnel the callback port first (`ssh -L 54545:localhost:54545 <hub>`), then:
+**B. OAuth login, from your phone.** The proxy owns the login and refreshes it about every four
+hours while it runs, so you only sign in again when Anthropic revokes the login.
 
-```bash
-hub -claude-login -no-browser
-```
+1. Open `https://<hub>.<tailnet>.ts.net:8317/management.html` on your phone, sign in with the
+   management key, go to **OAuth Login → Claude**, and tap **Open Link**.
+2. Approve access as the account you want to add. The browser then tries to open
+   `http://localhost:54545/callback?...` and fails; that is expected.
+3. Copy that full URL from the address bar, paste it into **Callback URL**, and tap
+   **Submit Callback URL**. The account appears on the dashboard.
+
+Codex and Kimi work the same way from that page (Kimi uses a device code instead of a callback).
+From a terminal on the hub, `hub -claude-login -no-browser` does the same and also accepts the
+pasted callback URL.
 
 **C. Import an existing Claude Code login.**
 
@@ -172,10 +185,33 @@ With two Claude accounts A (weekly reset in 2 days) and B (weekly reset in 6 day
 Codex accounts rank the same way from their `x-codex-primary/secondary-*` headers. Providers
 without quota headers (Kimi, ...) rotate round-robin within their own pool.
 
+## 4. Monitor from your phone
+
+Open `https://<hub>.<tailnet>.ts.net:8317/hub.html` and enter the management key (tick
+**Remember on this device** to stay signed in; the key is stored in browser storage, not
+encrypted). The page refreshes every 30 seconds and shows:
+
+- **Accounts** grouped by provider, each with a health badge:
+  - **Sign in**: the login was rejected or its token expired with no way to refresh. Tap
+    **Sign in again** to open the OAuth page and follow step 2B.
+  - **Expiring**: a fixed token (setup token, or a token without refresh) expires within 7 days.
+  - **Limited**: a 5h or weekly window is used up, or the account is cooling down after a 429.
+  - **OK** and **Disabled**.
+- **5h and weekly bars** for Claude and Codex accounts with the reset countdown, read from the
+  rate-limit headers of the account's last response (they appear after its first request).
+- **Token usage** per account and per machine since the hub started: requests, input/output,
+  cache read/write and cache hit rate. A low cache hit rate with high cache writes means sessions
+  are hopping accounts; check that `session-affinity` is on.
+- **Machines**: each client key with its last request time, address and client version.
+  **Rejected clients** lists addresses that sent a wrong or missing key.
+
+Counters are kept in memory and reset when the hub restarts. The data comes from
+`GET /v8/management/observability/hub` if you want to script alerts.
+
 ## When something breaks
 
-- `401` / `invalid_grant` on an OAuth login: the refresh chain is dead (often because another
-  client refreshed the same login). Log in again, or switch that account to a setup token.
+- **Sign in** on the dashboard / `invalid_grant`: the refresh chain is dead (often because
+  another client refreshed the same login). Sign in again (step 2B), or switch that account to
+  a setup token.
 - One account per provider has nowhere to fail over. Add a second account if you can.
-- Watch cache read/write counts in the management panel (`management.secret-key` must be set).
-  High cache writes mean sessions are hopping accounts; check that `session-affinity` is on.
+- The dashboard says "remote management disabled": set `management.allow-remote: true`.
