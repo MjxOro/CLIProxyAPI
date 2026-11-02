@@ -31,6 +31,8 @@ type TokenUsage struct {
 
 // Client is one client key (normally one machine) that authenticated to the proxy.
 type Client struct {
+	// ID is a stable, non-secret identifier of the client key (see KeyID).
+	ID string `json:"id"`
 	// Key is a non-secret hint of the client key, e.g. "laptop-…9f3c".
 	Key       string     `json:"key"`
 	LastSeen  time.Time  `json:"last_seen"`
@@ -164,11 +166,11 @@ func (t *Tracker) Snapshot() Snapshot {
 }
 
 func (t *Tracker) clientLocked(key string) *Client {
-	id := keyID(key)
+	id := KeyID(key)
 	client := t.clients[id]
 	if client == nil {
 		evictOldest(t.clients, func(c *Client) time.Time { return c.LastSeen })
-		client = &Client{Key: KeyHint(key)}
+		client = &Client{ID: id, Key: KeyHint(key)}
 		t.clients[id] = client
 	}
 	return client
@@ -203,13 +205,14 @@ func KeyHint(key string) string {
 		return "…" + key[len(key)-min(2, len(key)):]
 	}
 	prefix := key[:4]
-	if dash := strings.IndexByte(key, '-'); dash > 0 && dash <= 16 && dash < len(key)-8 {
+	if dash := strings.IndexByte(key, '-'); dash > 0 && dash <= 32 && dash < len(key)-8 {
 		prefix = key[:dash+1]
 	}
 	return prefix + "…" + key[len(key)-4:]
 }
 
-func keyID(key string) string {
+// KeyID identifies a client key without revealing it: the first 16 hex digits of its SHA-256.
+func KeyID(key string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(key)))
 	return hex.EncodeToString(sum[:8])
 }
