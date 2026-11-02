@@ -32,6 +32,8 @@ EXPOSE 8317
 
 ENV TZ=Asia/Shanghai
 
-RUN cp /usr/share/zoneinfo/${TZ} /etc/localtime && echo "${TZ}" > /etc/timezone
+# /etc/localtime is a symlink to the UTC zone file; copying through it would overwrite
+# /usr/share/zoneinfo/Etc/UTC with this zone, so TZ=UTC could never select UTC again.
+RUN ln -sf /usr/share/zoneinfo/${TZ} /etc/localtime && echo "${TZ}" > /etc/timezone
 
 CMD ["./CLIProxyAPI"]
