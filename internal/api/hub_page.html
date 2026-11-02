@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>Hub status</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --fg: #15171a; --muted: #6b7280; --border: #e3e6ea;
+    --ok: #15803d; --warn: #b45309; --bad: #b91c1c; --info: #1d4ed8; --bar: #e8ebef;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1114; --card: #181b20; --fg: #e9ecef; --muted: #9aa3ad; --border: #2a2f36;
+      --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; --info: #93c5fd; --bar: #262b32; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 16px 14px calc(32px + env(safe-area-inset-bottom)); }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 22px 0 8px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .name { font-weight: 600; overflow-wrap: anywhere; }
+  .pill { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .info { color: var(--info); }
+  .detail { font-size: 13px; margin-top: 4px; }
+  .window { margin-top: 10px; }
+  .bar { height: 8px; background: var(--bar); border-radius: 4px; overflow: hidden; margin-top: 4px; }
+  .bar > span { display: block; height: 100%; background: var(--ok); }
+  .bar > span.warn { background: var(--warn); } .bar > span.bad { background: var(--bad); }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px 12px; margin-top: 10px; font-size: 13px; }
+  .stats b { display: block; font-size: 15px; }
+  button, .button { font: inherit; font-weight: 600; border-radius: 8px; padding: 8px 12px; border: 1px solid var(--border);
+    background: var(--card); color: var(--fg); text-decoration: none; cursor: pointer; display: inline-block; }
+  .primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .alert { border-color: var(--bad); }
+  input[type=password] { font: inherit; width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--card); color: var(--fg); margin: 8px 0; }
+  label { font-size: 14px; display: flex; gap: 6px; align-items: center; margin-bottom: 10px; }
+  .hidden { display: none; }
+  .error { color: var(--bad); font-size: 14px; margin: 8px 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Hub status</h1>
+    <div class="row">
+      <span id="updated" class="muted"></span>
+      <button id="logout" class="hidden" type="button">Sign out</button>
+    </div>
+  </header>
+
+  <section id="login" class="card hidden">
+    <div class="name">Management key</div>
+    <div class="muted">The <code>management.secret-key</code> from the hub config. It only unlocks this dashboard and the management API.</div>
+    <form id="login-form">
+      <input id="key" type="password" autocomplete="current-password" required>
+      <label><input id="remember" type="checkbox"> Remember on this device</label>
+      <button class="primary" type="submit">Open dashboard</button>
+    </form>
+  </section>
+
+  <div id="error" class="error hidden"></div>
+
+  <section id="content" class="hidden">
+    <div id="attention"></div>
+    <h2>Accounts</h2>
+    <div id="accounts"></div>
+    <h2>Machines</h2>
+    <div class="muted" style="margin-bottom:8px">One client key per machine. Name keys like <code>laptop-&lt;random&gt;</code> to see the name here.</div>
+    <div id="machines"></div>
+    <div id="rejected-section" class="hidden">
+      <h2>Rejected clients</h2>
+      <div id="rejected"></div>
+    </div>
+  </section>
+</main>
+<script>
+"use strict";
+(function () {
+  const API = "/v8/management/observability/hub";
+  const SIGN_IN_URL = "/management.html#/oauth";
+  const REFRESH_MS = 30000;
+  const STORE = "cpa-hub-key";
+  let key = localStorage.getItem(STORE) || sessionStorage.getItem(STORE) || "";
+  let lastUpdate = 0;
+  let timer = 0;
+
+  const $ = (id) => document.getElementById(id);
+  function el(tag, attrs, ...children) {
+    const node = document.createElement(tag);
+    for (const [name, value] of Object.entries(attrs || {})) {
+      if (value === undefined || value === null || value === false) continue;
+      if (name === "class") node.className = value;
+      else if (name === "style") node.style.cssText = value;
+      else node.setAttribute(name, value);
+    }
+    for (const child of children.flat()) {
+      if (child === undefined || child === null || child === false) continue;
+      node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+
+  function relative(when) {
+    if (!when) return "never";
+    const ms = new Date(when).getTime() - Date.now();
+    if (!isFinite(ms) || new Date(when).getFullYear() < 2000) return "never";
+    const abs = Math.abs(ms);
+    const minutes = Math.round(abs / 60000);
+    let text;
+    if (minutes < 1) text = "now";
+    else if (minutes < 60) text = minutes + "m";
+    else if (minutes < 48 * 60) text = Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
+    else text = Math.floor(minutes / 1440) + "d " + Math.floor((minutes % 1440) / 60) + "h";
+    if (text === "now") return text;
+    return ms > 0 ? "in " + text : text + " ago";
+  }
+  function number(n) {
+    n = Number(n || 0);
+    if (n >= 1e9) return (n / 1e9).toFixed(1) + "B";
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + "k";
+    return String(n);
+  }
+
+  const HEALTH = {
+    sign_in: ["Sign in", "bad"],
+    expiring: ["Expiring", "warn"],
+    limited: ["Limited", "warn"],
+    ok: ["OK", "ok"],
+    disabled: ["Disabled", "info"],
+  };
+  const WINDOW_NAMES = { "5h": "5-hour", "7d": "Weekly", primary: "Primary", secondary: "Secondary" };
+
+  function accountTitle(account) {
+    const label = account.label && account.label !== account.provider ? account.label : "";
+    return account.email || label || account.account || String(account.name || account.id).replace(/\.json$/, "");
+  }
+
+  function stats(usage, extra) {
+    usage = usage || {};
+    const cacheTotal = (usage.cache_read_tokens || 0) + (usage.cache_write_tokens || 0) + (usage.input_tokens || 0);
+    const hit = cacheTotal > 0 ? Math.round((100 * (usage.cache_read_tokens || 0)) / cacheTotal) + "%" : "–";
+    const items = [
+      ["Requests", number(usage.requests) + (usage.failures ? " (" + number(usage.failures) + " failed)" : "")],
+      ["Input / output", number(usage.input_tokens) + " / " + number(usage.output_tokens)],
+      ["Cache read / write", number(usage.cache_read_tokens) + " / " + number(usage.cache_write_tokens)],
+      ["Cache hit", hit],
+    ].concat(extra || []);
+    return el("div", { class: "stats" }, items.map(([label, value]) => el("div", null, el("span", { class: "muted" }, label), el("b", null, value))));
+  }
+
+  function windowView(window) {
+    const used = typeof window.used_percent === "number" ? Math.max(0, Math.min(100, window.used_percent)) : null;
+    const tone = window.exhausted || (used !== null && used >= 90) ? "bad" : used !== null && used >= 70 ? "warn" : "";
+    const label = (WINDOW_NAMES[window.name] || window.name) + (window.weekly && window.name !== "7d" ? " (weekly)" : "");
+    const right = [used !== null ? Math.round(used) + "% used" : window.exhausted ? "used up" : "", window.resets_at ? "resets " + relative(window.resets_at) : ""]
+      .filter(Boolean).join(" · ");
+    return el("div", { class: "window" },
+      el("div", { class: "row" }, el("span", null, label), el("span", { class: "muted" }, right)),
+      el("div", { class: "bar" }, el("span", { class: tone, style: "width:" + (used !== null ? used : window.exhausted ? 100 : 0) + "%" })));
+  }
+
+  function accountCard(account) {
+    const [healthLabel, healthTone] = HEALTH[account.health] || [account.health, "info"];
+    const card = el("div", { class: "card" + (account.health === "sign_in" ? " alert" : "") },
+      el("div", { class: "row" },
+        el("div", null, el("div", { class: "name" }, accountTitle(account)), el("div", { class: "muted" }, account.provider + " · " + account.name)),
+        el("span", { class: "pill " + healthTone }, healthLabel)));
+    if (account.health_detail) card.append(el("div", { class: "detail " + healthTone }, account.health_detail));
+    if (account.health === "sign_in" || account.health === "expiring") {
+      card.append(el("div", { style: "margin-top:8px" }, el("a", { class: "button primary", href: SIGN_IN_URL }, "Sign in again")));
+    }
+    for (const window of account.quota_windows || []) card.append(windowView(window));
+    if (!(account.quota_windows || []).length && ["claude", "codex"].includes(account.provider)) {
+      card.append(el("div", { class: "detail muted" }, "Limits appear after this account serves a request."));
+    }
+    const extra = [];
+    if (account.access_token_expires_at) extra.push(["Token expires", relative(account.access_token_expires_at)]);
+    extra.push(["Auto-refresh", account.can_refresh ? (account.last_refresh ? "last " + relative(account.last_refresh) : "on") : "off (fixed token)"]);
+    if (account.next_retry_after) extra.push(["Cooling until", relative(account.next_retry_after)]);
+    card.append(stats(account.token_usage, extra));
+    return card;
+  }
+
+  function machineCard(machine) {
+    return el("div", { class: "card" },
+      el("div", { class: "row" }, el("div", { class: "name" }, machine.key), el("span", { class: "muted" }, "seen " + relative(machine.last_seen))),
+      el("div", { class: "muted" }, [machine.last_ip, machine.user_agent].filter(Boolean).join(" · ")),
+      stats(machine.usage, [["Authenticated calls", number(machine.requests)]]));
+  }
+
+  function render(data) {
+    const accounts = data.accounts || [];
+    const urgent = accounts.filter((a) => a.health === "sign_in" || a.health === "expiring");
+    const attention = $("attention");
+    attention.replaceChildren();
+    if (urgent.length) {
+      attention.append(el("div", { class: "card alert" },
+        el("div", { class: "name bad" }, urgent.length + (urgent.length === 1 ? " account needs" : " accounts need") + " a new login"),
+        el("div", { class: "detail" }, "Open OAuth login, start the provider's sign-in, finish it on this phone, then paste the final localhost URL into Callback URL."),
+        el("div", { style: "margin-top:8px" }, el("a", { class: "button primary", href: SIGN_IN_URL }, "Open OAuth login"))));
+    }
+
+    const byProvider = new Map();
+    for (const account of accounts) {
+      if (!byProvider.has(account.provider)) byProvider.set(account.provider, []);
+      byProvider.get(account.provider).push(account);
+    }
+    const accountsNode = $("accounts");
+    accountsNode.replaceChildren();
+    if (!accounts.length) accountsNode.append(el("div", { class: "card muted" }, "No accounts yet. Add one from OAuth login."));
+    for (const [provider, list] of byProvider) {
+      accountsNode.append(el("div", { class: "muted", style: "margin:12px 2px 6px" }, provider + " · " + list.length + (list.length === 1 ? " account" : " accounts")));
+      list.forEach((account) => accountsNode.append(accountCard(account)));
+    }
+
+    const machines = $("machines");
+    machines.replaceChildren();
+    if (!(data.machines || []).length) machines.append(el("div", { class: "card muted" }, "No machine has connected since the hub started."));
+    (data.machines || []).forEach((machine) => machines.append(machineCard(machine)));
+
+    const rejected = data.rejected || [];
+    $("rejected-section").classList.toggle("hidden", !rejected.length);
+    $("rejected").replaceChildren(...rejected.map((entry) => el("div", { class: "card" },
+      el("div", { class: "row" }, el("div", { class: "name" }, entry.ip), el("span", { class: "muted" }, entry.attempts + " attempts · " + relative(entry.last_seen))),
+      el("div", { class: "muted" }, entry.user_agent || ""))));
+  }
+
+  function showLogin(message) {
+    clearTimeout(timer);
+    $("content").classList.add("hidden");
+    $("logout").classList.add("hidden");
+    $("login").classList.remove("hidden");
+    showError(message);
+  }
+  function showError(message) {
+    $("error").textContent = message || "";
+    $("error").classList.toggle("hidden", !message);
+  }
+
+  async function load() {
+    clearTimeout(timer);
+    if (!key) return showLogin("");
+    try {
+      const response = await fetch(API, { headers: { Authorization: "Bearer " + key }, cache: "no-store" });
+      if (response.status === 401 || response.status === 403) {
+        localStorage.removeItem(STORE);
+        sessionStorage.removeItem(STORE);
+        key = "";
+        let message = response.status === 401 ? "Wrong management key." : "Access denied.";
+        try {
+          const body = await response.json();
+          if (body && typeof body.error === "string") message = body.error;
+        } catch (_) { /* keep the generic message */ }
+        if (message === "remote management disabled") message += ": set management.allow-remote: true on the hub.";
+        return showLogin(message);
+      }
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      render(await response.json());
+      lastUpdate = Date.now();
+      showError("");
+      $("login").classList.add("hidden");
+      $("content").classList.remove("hidden");
+      $("logout").classList.remove("hidden");
+    } catch (error) {
+      showError("Could not reach the hub: " + error.message);
+    }
+    timer = setTimeout(load, REFRESH_MS);
+  }
+
+  $("login-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    key = $("key").value.trim();
+    (($("remember").checked) ? localStorage : sessionStorage).setItem(STORE, key);
+    $("key").value = "";
+    load();
+  });
+  $("logout").addEventListener("click", () => {
+    localStorage.removeItem(STORE);
+    sessionStorage.removeItem(STORE);
+    key = "";
+    showLogin("");
+  });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && key) load(); });
+  setInterval(() => { if (lastUpdate) $("updated").textContent = "updated " + relative(new Date(lastUpdate).toISOString()); }, 5000);
+  load();
+})();
+</script>
+</body>
+</html>

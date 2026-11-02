@@ -47,6 +47,7 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 		health, detail := hubCredentialHealth(auth, windows, now)
 		entry["health"] = health
 		entry["health_detail"] = detail
+		entry["can_refresh"] = hubHasRefreshToken(auth)
 		entry["quota_windows"] = windows
 		entry["token_usage"] = activity.Accounts[auth.ID]
 		accounts = append(accounts, entry)
