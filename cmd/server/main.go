@@ -108,6 +108,9 @@ func main() {
 	var codexLogin bool
 	var codexDeviceLogin bool
 	var claudeLogin bool
+	var claudeImport string
+	var claudeSetupToken bool
+	var claudeLabel string
 	var noBrowser bool
 	var oauthCallbackPort int
 	var antigravityLogin bool
@@ -138,6 +141,9 @@ func main() {
 	flag.BoolVar(&codexLogin, "codex-login", false, "Login to Codex using OAuth")
 	flag.BoolVar(&codexDeviceLogin, "codex-device-login", false, "Login to Codex using device code flow")
 	flag.BoolVar(&claudeLogin, "claude-login", false, "Login to Claude using OAuth")
+	flag.StringVar(&claudeImport, "claude-import", "", "Import a Claude Code login from its config directory (e.g. ~/.claude or a CLAUDE_CONFIG_DIR) or credentials JSON file")
+	flag.BoolVar(&claudeSetupToken, "claude-setup-token", false, "Store a long-lived token from `claude setup-token` (read from CLAUDE_CODE_OAUTH_TOKEN or stdin; requires -claude-label)")
+	flag.StringVar(&claudeLabel, "claude-label", "", "Account name for -claude-setup-token, or for -claude-import when the login has no email")
 	flag.BoolVar(&noBrowser, "no-browser", false, "Don't open browser automatically for OAuth")
 	flag.IntVar(&oauthCallbackPort, "oauth-callback-port", 0, "Override OAuth callback port (defaults to provider-specific port)")
 	flag.BoolVar(&antigravityLogin, "antigravity-login", false, "Login to Antigravity using OAuth")
@@ -658,7 +664,7 @@ func main() {
 		CallbackPort: oauthCallbackPort,
 	}
 
-	commandMode := vertexImport != "" || siwcBind != "" || antigravityLogin || codexLogin || codexDeviceLogin || claudeLogin || kimiLogin || kimiAILogin || xaiLogin || devinLogin || metaLogin
+	commandMode := vertexImport != "" || siwcBind != "" || antigravityLogin || codexLogin || codexDeviceLogin || claudeLogin || claudeImport != "" || claudeSetupToken || kimiLogin || kimiAILogin || xaiLogin || devinLogin || metaLogin
 	cloudConfigMissing := isCloudDeploy && !configFileExists
 	homeMode := configLoadedFromHome || (cfg != nil && cfg.Home.Enabled)
 	exampleAPIKeySafeMode := shouldEnableExampleAPIKeySafeMode(cfg, commandMode, tuiMode, standalone, cloudConfigMissing, homeMode)
@@ -731,6 +737,12 @@ func main() {
 	} else if claudeLogin {
 		// Handle Claude login
 		cmd.DoClaudeLogin(cfg, options)
+	} else if claudeImport != "" {
+		// Import an existing Claude Code login
+		cmd.DoClaudeImport(cfg, claudeImport, claudeLabel)
+	} else if claudeSetupToken {
+		// Store a long-lived `claude setup-token` token
+		cmd.DoClaudeSetupTokenImport(cfg, claudeLabel, nil)
 	} else if kimiLogin {
 		cmd.DoKimiLogin(cfg, options)
 	} else if kimiAILogin {
@@ -963,7 +975,7 @@ func argvEnablesBoolFlag(args []string, name string) bool {
 
 func argvFlagConsumesValue(name string) bool {
 	switch name {
-	case "codex-login", "codex-device-login", "claude-login", "no-browser",
+	case "codex-login", "codex-device-login", "claude-login", "claude-setup-token", "no-browser",
 		"antigravity-login", "kimi-login", "kimi-ai-login", "xai-login", "devin-login", "meta-login",
 		"discover", "discover-json", "home-disable-cluster-discovery",
 		"tui", "standalone", "local-model":
