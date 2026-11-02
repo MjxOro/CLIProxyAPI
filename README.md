@@ -138,6 +138,7 @@ PackyCode provides special discounts for our software users: register using <a h
 - Claude Code multi-account load balancing
 - OpenAI Codex multi-account load balancing
 - Grok Build multi-account load balancing
+- Soonest-reset routing and Claude Code login/setup-token import for a personal subscription hub (see [examples/subscription-hub](examples/subscription-hub/README.md))
 - OpenAI-compatible upstream providers via config (e.g., OpenRouter)
 - Reusable Go SDK for embedding the proxy (see `docs/sdk-usage.md`)
 
