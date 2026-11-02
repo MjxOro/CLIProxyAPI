@@ -63,7 +63,7 @@ Changing only `.env` or `allowed-emails.txt`: `sudo systemctl reload cliproxy-hu
 
 ## Day to day
 
-Open `https://<HUB_HOST>/hub.html`, sign in with Google, then:
+Open `https://<HUB_HOST>/` (it redirects to `/hub.html`), sign in with Google, then:
 
 - **Add a subscription / Sign in again**: provider sign-in. For browser flows, approve, then
   paste the `http://localhost:...` address the browser fails to open.
