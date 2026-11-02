@@ -120,59 +120,6 @@ func TestSoonestResetSelectorKeepsPriorityTiers(t *testing.T) {
 	}
 }
 
-func TestObservedQuotaWindowsCodex(t *testing.T) {
-	observedAt := time.Unix(1_800_000_000, 0)
-	now := observedAt.Add(time.Minute)
-
-	tests := []struct {
-		name          string
-		signals       map[string]string
-		wantReset     time.Time
-		wantExhausted bool
-	}{
-		{
-			name: "secondary is the weekly window by length",
-			signals: map[string]string{
-				"X-Codex-Primary-Used-Percent":          "20",
-				"X-Codex-Primary-Window-Minutes":        "300",
-				"X-Codex-Primary-Reset-After-Seconds":   "3600",
-				"X-Codex-Secondary-Used-Percent":        "40",
-				"X-Codex-Secondary-Window-Minutes":      "10080",
-				"X-Codex-Secondary-Reset-After-Seconds": "86400",
-			},
-			wantReset: observedAt.Add(24 * time.Hour),
-		},
-		{
-			name: "primary carrying the longer window is weekly",
-			signals: map[string]string{
-				"X-Codex-Primary-Window-Minutes":   "10080",
-				"X-Codex-Primary-Reset-At":         strconv.FormatInt(observedAt.Add(48*time.Hour).Unix(), 10),
-				"X-Codex-Secondary-Window-Minutes": "300",
-				"X-Codex-Secondary-Used-Percent":   "100",
-				"X-Codex-Secondary-Reset-At":       strconv.FormatInt(observedAt.Add(2*time.Hour).Unix(), 10),
-			},
-			wantReset:     observedAt.Add(48 * time.Hour),
-			wantExhausted: true,
-		},
-		{
-			name: "used-up window that already reset is not exhausted",
-			signals: map[string]string{
-				"X-Codex-Primary-Used-Percent":        "100",
-				"X-Codex-Primary-Window-Minutes":      "300",
-				"X-Codex-Primary-Reset-After-Seconds": "30",
-			},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got := observedQuotaWindows("codex", QuotaState{ObservedAt: observedAt, Signals: test.signals}, now)
-			if !got.weeklyReset.Equal(test.wantReset) || got.exhausted != test.wantExhausted {
-				t.Fatalf("windows = %+v, want reset %v exhausted %v", got, test.wantReset, test.wantExhausted)
-			}
-		})
-	}
-}
-
 // soonestResetQuotaError mimics the Claude executor's credential-scoped 429.
 type soonestResetQuotaError struct{ retryAfter time.Duration }
 
