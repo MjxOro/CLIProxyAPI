@@ -1,0 +1,60 @@
+# Traefik file-provider route for the subscription hub. Copy to the edge's routes
+# directory (homehost: infra/traefik/routes/cliproxy.yml), replace the hostname and set
+# the gate value to MANAGEMENT_GATE_SECRET from deploy/hub/.env.
+#
+# Model API paths go straight to the proxy, which checks the API key; Claude Code, Codex
+# and agents cannot complete a browser sign-in. Everything else (dashboard, management
+# panel and API, provider sign-in) goes through oauth2-proxy, which requires a Google
+# login by an allowlisted address. Only that route adds the gate header, which tells the
+# proxy the request is already authorized; the API route strips any client-sent copy.
+http:
+  routers:
+    cliproxy-api:
+      rule: "Host(`cliproxy.example.com`) && (PathPrefix(`/v1`) || PathPrefix(`/backend-api/`) || PathPrefix(`/openai/`) || Path(`/healthz`))"
+      priority: 100
+      entryPoints:
+        - websecure
+      middlewares:
+        - cliproxy-strip-gate
+      service: cliproxy-api
+      tls:
+        certResolver: letsencrypt
+    cliproxy-ui:
+      rule: "Host(`cliproxy.example.com`)"
+      priority: 10
+      entryPoints:
+        - websecure
+      middlewares:
+        - cliproxy-add-gate
+      service: cliproxy-auth
+      tls:
+        certResolver: letsencrypt
+    cliproxy-http:
+      rule: "Host(`cliproxy.example.com`)"
+      entryPoints:
+        - web
+      middlewares:
+        - cliproxy-https-redirect
+      service: cliproxy-auth
+  middlewares:
+    cliproxy-https-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: true
+    cliproxy-add-gate:
+      headers:
+        customRequestHeaders:
+          X-Management-Gate: "REPLACE_WITH_MANAGEMENT_GATE_SECRET"
+    cliproxy-strip-gate:
+      headers:
+        customRequestHeaders:
+          X-Management-Gate: ""
+  services:
+    cliproxy-api:
+      loadBalancer:
+        servers:
+          - url: "http://cliproxy-hub:8317"
+    cliproxy-auth:
+      loadBalancer:
+        servers:
+          - url: "http://cliproxy-hub-auth:4180"

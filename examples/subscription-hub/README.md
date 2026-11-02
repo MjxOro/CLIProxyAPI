@@ -27,6 +27,10 @@ headers report.
 
 ## 1. Build and install
 
+For a public hostname behind Traefik with Google sign-in, Docker and a boot-time systemd
+unit, use [`deploy/hub`](../../deploy/hub/README.md) instead of the steps below; the
+dashboard there also creates API keys and runs subscription sign-ins.
+
 ```bash
 go build -o ~/.local/bin/cli-proxy-api ./cmd/server
 mkdir -p ~/.cli-proxy-api && chmod 700 ~/.cli-proxy-api

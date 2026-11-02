@@ -1,0 +1,22 @@
+# Starts the hub stack at boot and gives it start/stop/status like any service.
+# Install (paths assume the repo at /home/mjxoro/projects/CLIProxyAPI):
+#   sudo install -m644 deploy/hub/cliproxy-hub.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now cliproxy-hub
+# Containers also carry restart: unless-stopped, so a crash restarts without systemd.
+[Unit]
+Description=CLIProxyAPI subscription hub (docker compose)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/home/mjxoro/projects/CLIProxyAPI/deploy/hub
+ExecStart=/usr/bin/docker compose up -d --wait --no-build
+ExecStop=/usr/bin/docker compose stop
+ExecReload=/usr/bin/docker compose up -d --wait --no-build
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

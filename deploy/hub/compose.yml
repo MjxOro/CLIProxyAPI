@@ -1,0 +1,81 @@
+# Subscription hub stack: the proxy plus a Google sign-in gate for its browser pages.
+#
+#   cliproxy-hub       the proxy. Model API (/v1, /v1beta, /backend-api, /openai) is
+#                      reached directly by Traefik and needs an API key from the dashboard.
+#   cliproxy-hub-auth  oauth2-proxy. Every other path (dashboard, management panel and
+#                      API, provider sign-in) goes through it and needs a Google login by
+#                      an address listed in allowed-emails.txt.
+#
+# Traefik adds X-Management-Gate: $MANAGEMENT_GATE_SECRET only on the oauth2-proxy route
+# (and strips it on the API route), so management requests that passed the Google login
+# need no management key. Both containers join the shared Traefik edge network; the route
+# lives in the homehost repo at infra/traefik/routes/cliproxy.yml (template:
+# traefik-route.yml). Secrets and the allowlist live in gitignored .env and
+# allowed-emails.txt next to this file.
+name: cliproxy-hub
+
+services:
+  cliproxy:
+    # Built by deploy.sh, which passes the git version; systemd starts it with --no-build.
+    build:
+      context: ../..
+      args:
+        VERSION: ${HUB_VERSION:-dev}
+        COMMIT: ${HUB_COMMIT:-none}
+        BUILD_DATE: ${HUB_BUILD_DATE:-unknown}
+    image: cliproxy-hub:current
+    container_name: cliproxy-hub
+    restart: unless-stopped
+    # Runs as the host user so the bind-mounted config and credentials stay owned by it.
+    user: "${HUB_UID:-1000}:${HUB_GID:-1000}"
+    command: ["./CLIProxyAPI", "--config", "/data/config.yaml"]
+    environment:
+      TZ: ${TZ:-UTC}
+      HOME: /data
+      MANAGEMENT_GATE_SECRET: ${MANAGEMENT_GATE_SECRET:?set MANAGEMENT_GATE_SECRET in .env}
+    volumes:
+      - ${HUB_DATA_DIR:?set HUB_DATA_DIR in .env}:/data
+    ports:
+      # Same-host clients (Claude Code on this box) without going through Traefik.
+      - "127.0.0.1:8317:8317"
+    networks:
+      - default
+      - edge
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8317 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  auth:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.12.0
+    container_name: cliproxy-hub-auth
+    restart: unless-stopped
+    depends_on:
+      - cliproxy
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      OAUTH2_PROXY_PROVIDER: google
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_UPSTREAMS: http://cliproxy-hub:8317/
+      OAUTH2_PROXY_REDIRECT_URL: https://${HUB_HOST:?set HUB_HOST in .env}/oauth2/callback
+      OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE: /etc/oauth2-proxy/allowed-emails.txt
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      OAUTH2_PROXY_COOKIE_NAME: _cliproxy_hub
+      OAUTH2_PROXY_COOKIE_SECURE: "true"
+      OAUTH2_PROXY_COOKIE_SAMESITE: lax
+      OAUTH2_PROXY_COOKIE_EXPIRE: 168h
+      OAUTH2_PROXY_COOKIE_REFRESH: 1h
+    volumes:
+      - ./allowed-emails.txt:/etc/oauth2-proxy/allowed-emails.txt:ro
+    networks:
+      - edge
+
+networks:
+  edge:
+    name: homehost-edge_default
+    external: true
