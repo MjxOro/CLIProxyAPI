@@ -80,6 +80,17 @@ func isBuiltInSelector(selector Selector) bool {
 	}
 }
 
+// selectsFromManagedCandidates reports whether selector is a built-in strategy that trusts the
+// manager's availability pass and receives an empty model argument. Unlike isBuiltInSelector, it
+// includes built-in strategies the scheduler fast path cannot emulate, which run on the legacy
+// selection path instead.
+func selectsFromManagedCandidates(selector Selector) bool {
+	if _, ok := selector.(*SoonestResetSelector); ok {
+		return true
+	}
+	return isBuiltInSelector(selector)
+}
+
 type requiredAuthKindContextKey struct{}
 type credentialPolicyContextKey struct{}
 
@@ -663,7 +674,7 @@ func (m *Manager) availableAuthsForSelector(selector Selector, auths []*Auth, pr
 }
 
 func selectionArgForSelector(selector Selector, routeModel string) string {
-	if isBuiltInSelector(selector) {
+	if selectsFromManagedCandidates(selector) {
 		return ""
 	}
 	return routeModel
@@ -671,7 +682,7 @@ func selectionArgForSelector(selector Selector, routeModel string) string {
 
 func selectorContextForAvailableAuths(ctx context.Context, selector Selector, routeModel string) context.Context {
 	ctx = withWeightedSelectorStateModel(ctx, selector, routeModel)
-	if !isBuiltInSelector(selector) {
+	if !selectsFromManagedCandidates(selector) {
 		if _, sessionAffinity := selector.(*SessionAffinitySelector); !sessionAffinity {
 			return ctx
 		}
@@ -1979,7 +1990,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		selectorCtx = withSessionAffinityTransientAuthIDs(selectorCtx, transientAuthIDs)
 		selected, errPick = selector.Pick(selectorCtx, provider, selectionArgForSelector(selector, model), opts, selectorAuths)
 		if errPick != nil {
-			if isBuiltInSelector(selector) {
+			if selectsFromManagedCandidates(selector) {
 				errPick = restoreModelCooldownErrorModel(errPick, model)
 			}
 			m.warnLogAuthUnavailable(ctx, []string{provider}, model, opts, tried, errPick)
@@ -2328,7 +2339,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		selectorCtx = withSessionAffinityTransientAuthIDs(selectorCtx, transientAuthIDs)
 		selected, errPick = selector.Pick(selectorCtx, "mixed", selectionArgForSelector(selector, model), opts, selectorAuths)
 		if errPick != nil {
-			if isBuiltInSelector(selector) {
+			if selectsFromManagedCandidates(selector) {
 				errPick = restoreModelCooldownErrorModel(errPick, model)
 			}
 			m.warnLogAuthUnavailable(ctx, providers, model, opts, tried, errPick)
