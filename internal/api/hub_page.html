@@ -87,9 +87,9 @@
     <div id="accounts"></div>
     <form id="gemini-form" class="card">
       <div class="name">Gemini (API key)</div>
-      <div class="muted">Google does not allow Antigravity or Gemini CLI sign-ins in a proxy, so Gemini uses an API key from
-        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>, billed per token.
-        Use a project with billing on: Google may train on free-tier prompts. A Gemini subscription only works in Google's own apps.</div>
+      <div class="muted">The Google Antigravity sign-in above breaks Google's Antigravity terms and can get that Google account
+        suspended. An API key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>
+        is the allowed route, billed per token. Use a project with billing on: Google may train on free-tier prompts.</div>
       <div class="row" style="margin-top:8px">
         <input id="gemini-key" type="password" placeholder="Gemini API key" autocomplete="off" autocapitalize="none" spellcheck="false" required>
         <button class="primary" type="submit">Add</button>
@@ -127,6 +127,7 @@
     { id: "codex", label: "ChatGPT / Codex" },
     { id: "kimi", label: "Kimi (kimi.com)" },
     { id: "kimi-ai", label: "Kimi (kimi.ai)" },
+    { id: "antigravity", label: "Google Antigravity (Gemini)" },
   ];
   const PROVIDER_LOGIN = { claude: "claude", codex: "codex", kimi: "kimi", "kimi-ai": "kimi-ai", "kimi.ai": "kimi-ai", antigravity: "antigravity", xai: "xai" };
   let key = localStorage.getItem(STORE) || sessionStorage.getItem(STORE) || "";
