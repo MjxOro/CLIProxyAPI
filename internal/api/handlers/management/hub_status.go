@@ -65,12 +65,14 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 
 	h.mu.Lock()
 	machines := hubMachines(h.cfg.APIKeys, activity.Clients)
+	geminiKeys := hubGeminiKeys(h.cfg.GeminiKey)
 	h.mu.Unlock()
 
 	c.JSON(http.StatusOK, gin.H{
 		"generated_at": now,
 		"accounts":     accounts,
 		"machines":     machines,
+		"gemini_keys":  geminiKeys,
 		"rejected":     activity.Rejected,
 	})
 }

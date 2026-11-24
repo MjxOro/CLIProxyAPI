@@ -85,6 +85,17 @@
     </div>
     <div id="login-flow" class="card hidden"></div>
     <div id="accounts"></div>
+    <form id="gemini-form" class="card">
+      <div class="name">Gemini (API key)</div>
+      <div class="muted">Google does not allow Antigravity or Gemini CLI sign-ins in a proxy, so Gemini uses an API key from
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>, billed per token.
+        Use a project with billing on: Google may train on free-tier prompts. A Gemini subscription only works in Google's own apps.</div>
+      <div class="row" style="margin-top:8px">
+        <input id="gemini-key" type="password" placeholder="Gemini API key" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+        <button class="primary" type="submit">Add</button>
+      </div>
+    </form>
+    <div id="gemini-keys"></div>
 
     <h2>API keys</h2>
     <form id="key-form" class="card">
@@ -422,6 +433,24 @@
       el("div", { class: "actions" }, revoke));
   }
 
+  // ---- Gemini API keys -----------------------------------------------------------------
+
+  function geminiKeyCard(entry) {
+    const remove = el("button", { type: "button" }, "Remove");
+    remove.addEventListener("click", async () => {
+      if (!confirm("Remove Gemini key " + entry.hint + "? Gemini requests stop using it immediately.")) return;
+      try {
+        await api("DELETE", BASE + "/credentials/gemini-keys/" + encodeURIComponent(entry.id));
+        showError("");
+        load();
+      } catch (error) {
+        showError("Remove failed: " + error.message);
+      }
+    });
+    return el("div", { class: "card" },
+      el("div", { class: "row" }, el("div", null, el("div", { class: "name" }, entry.hint), el("div", { class: "muted" }, "gemini · " + (entry.base_url || "Google AI Studio"))), remove));
+  }
+
   // ---- Page ----------------------------------------------------------------------------
 
   function render(data) {
@@ -446,6 +475,7 @@
 
     const keys = data.machines || [];
     $("keys").replaceChildren(...(keys.length ? keys.map(keyCard) : [el("div", { class: "card muted" }, "No API keys yet.")]));
+    $("gemini-keys").replaceChildren(...(data.gemini_keys || []).map(geminiKeyCard));
 
     const rejected = data.rejected || [];
     $("rejected-section").classList.toggle("hidden", !rejected.length);
@@ -503,6 +533,17 @@
       load();
     } catch (error) {
       showError("Could not create the key: " + error.message);
+    }
+  });
+  $("gemini-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await api("POST", BASE + "/credentials/gemini-keys", { key: $("gemini-key").value.trim() });
+      $("gemini-key").value = "";
+      showError("");
+      load();
+    } catch (error) {
+      showError("Could not add the Gemini key: " + error.message);
     }
   });
   $("login-form").addEventListener("submit", (event) => {

@@ -44,6 +44,8 @@ func (s *Server) registerManagementV8Routes() {
 	v8.GET("/observability/hub", s.mgmt.GetHubStatus)
 	v8.POST("/access/machines", s.mgmt.CreateMachineKey)
 	v8.DELETE("/access/machines/:id", s.mgmt.DeleteMachineKey)
+	v8.POST("/credentials/gemini-keys", s.mgmt.AddHubGeminiKey)
+	v8.DELETE("/credentials/gemini-keys/:id", s.mgmt.DeleteHubGeminiKey)
 
 	v8.GET("/credentials", s.mgmt.ListAuthFiles)
 	v8.POST("/credentials", s.mgmt.UploadAuthFileV8)

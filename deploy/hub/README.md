@@ -67,6 +67,10 @@ Open `https://<HUB_HOST>/` (it redirects to `/hub.html`), sign in with Google, t
 
 - **Add a subscription / Sign in again**: provider sign-in. For browser flows, approve, then
   paste the `http://localhost:...` address the browser fails to open.
+- **Gemini (API key)**: paste a key from Google AI Studio (aistudio.google.com/apikey, on a
+  project with billing on). Google forbids Antigravity and Gemini CLI sign-ins in proxies and
+  suspends accounts for it, so the hub offers no Gemini sign-in; a Gemini subscription works
+  only in Google's own apps.
 - **Create an API key** for each machine, server or agent, and copy the setup it shows.
   Revoke keys you no longer use.
 
