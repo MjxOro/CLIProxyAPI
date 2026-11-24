@@ -1,6 +1,6 @@
-// Package hubstats keeps in-memory activity counters for the hub dashboard: which client
-// keys (machines) use the proxy, from where, and how many tokens each client and each
-// upstream credential consumed since the process started.
+// Package hubstats keeps activity counters for the hub dashboard: which client keys
+// (machines) use the proxy, from where, and how many tokens each client and each upstream
+// credential consumed. PersistTo keeps them in a JSON file across restarts.
 package hubstats
 
 import (
@@ -63,7 +63,9 @@ type Tracker struct {
 	clients  map[string]*Client
 	rejected map[string]*RejectedClient
 	accounts map[string]*TokenUsage
-	now      func() time.Time
+	// changes counts table updates so persistence can skip writes when nothing changed.
+	changes uint64
+	now     func() time.Time
 }
 
 // NewTracker returns an empty tracker.
@@ -97,6 +99,7 @@ func (t *Tracker) ObserveClient(key, ip, userAgent string) {
 	client.LastIP = ip
 	client.UserAgent = truncate(userAgent)
 	client.Requests++
+	t.changes++
 }
 
 // ObserveRejected records a request that failed client authentication.
@@ -115,6 +118,7 @@ func (t *Tracker) ObserveRejected(ip, userAgent string) {
 	entry.LastSeen = t.now()
 	entry.UserAgent = truncate(userAgent)
 	entry.Attempts++
+	t.changes++
 }
 
 // HandleUsage implements usage.Plugin, attributing each upstream request to its client
@@ -129,6 +133,7 @@ func (t *Tracker) HandleUsage(_ context.Context, record coreusage.Record) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.changes++
 	if strings.TrimSpace(record.APIKey) != "" {
 		addUsage(&t.clientLocked(record.APIKey).Usage, record, at)
 	}

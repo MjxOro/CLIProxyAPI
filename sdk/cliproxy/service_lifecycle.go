@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/home"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/hubstats"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
@@ -135,6 +137,10 @@ func (s *Service) Run(ctx context.Context) error {
 
 	// handlers no longer depend on legacy clients; pass nil slice initially
 	s.server = api.NewServer(cfg, s.coreManager, s.accessManager, s.configPath, s.serverOptions...)
+	if s.configPath != "" && s.hubStatsStop == nil {
+		// Dashboard counters live next to the config so they survive restarts and redeploys.
+		s.hubStatsStop = hubstats.Default().PersistTo(filepath.Join(filepath.Dir(s.configPath), "hubstats.json"), 15*time.Second)
+	}
 	s.syncPluginRuntimeConfig(ctx)
 	if homeEnabled {
 		s.configRuntimeMu.Lock()
@@ -370,6 +376,10 @@ func (s *Service) Shutdown(ctx context.Context) error {
 					shutdownErr = errStop
 				}
 			}
+		}
+		if s.hubStatsStop != nil {
+			s.hubStatsStop()
+			s.hubStatsStop = nil
 		}
 
 		if s.pluginHost != nil {

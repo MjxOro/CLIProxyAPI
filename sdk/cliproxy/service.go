@@ -91,6 +91,9 @@ type Service struct {
 	// authQueueStop cancels the auth update queue processing.
 	authQueueStop context.CancelFunc
 
+	// hubStatsStop saves the hub dashboard counters and stops their periodic persistence.
+	hubStatsStop func()
+
 	// authManager handles legacy authentication operations.
 	authManager *sdkAuth.Manager
 
