@@ -28,13 +28,7 @@ func Proxy(socket, path string) *httputil.ReverseProxy {
 			r.Out.Header.Del("Cookie")
 			r.Out.Header.Del("X-Management-Gate")
 		},
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var dialer net.Dialer
-				return dialer.DialContext(ctx, "unix", socket)
-			},
-			DisableKeepAlives: true,
-		},
+		Transport: transport(socket),
 		// Stream answers through as they arrive.
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, errProxy error) {
@@ -45,5 +39,20 @@ func Proxy(socket, path string) *httputil.ReverseProxy {
 				log.Debugf("agent helper proxy: write error: %v", errEncode)
 			}
 		},
+	}
+}
+
+// Client returns an HTTP client that reaches the helper on socket; use any http://agent-login URL.
+func Client(socket string) *http.Client {
+	return &http.Client{Transport: transport(socket)}
+}
+
+func transport(socket string) *http.Transport {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, "unix", socket)
+		},
+		DisableKeepAlives: true,
 	}
 }

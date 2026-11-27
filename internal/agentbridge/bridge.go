@@ -58,8 +58,14 @@ type Bridge struct {
 
 	mu            sync.Mutex
 	conversations map[string]conversation
-	models        []string
+	models        []Model
 	modelsAt      time.Time
+}
+
+// Model is one model the signed-in agy account can use.
+type Model struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
 }
 
 type conversation struct {
@@ -86,23 +92,25 @@ func (b *Bridge) Handler() http.Handler {
 	return mux
 }
 
+// handleModels lists agy's models; ?refresh=1 skips the short cache (after a sign-in or
+// plan change).
 func (b *Bridge) handleModels(w http.ResponseWriter, r *http.Request) {
-	models, errModels := b.listModels(r.Context())
+	models, errModels := b.listModels(r.Context(), r.URL.Query().Get("refresh") != "")
 	if errModels != nil {
 		writeError(w, http.StatusBadGateway, errModels.Error())
 		return
 	}
 	data := make([]map[string]any, 0, len(models))
-	for _, id := range models {
-		data = append(data, map[string]any{"id": id, "object": "model", "owned_by": "google-antigravity"})
+	for _, model := range models {
+		data = append(data, map[string]any{"id": model.ID, "name": model.Name, "object": "model", "owned_by": "google-antigravity"})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
 
 // listModels runs `agy models` (cached briefly); each line is "<id>\t<display name>".
-func (b *Bridge) listModels(ctx context.Context) ([]string, error) {
+func (b *Bridge) listModels(ctx context.Context, refresh bool) ([]Model, error) {
 	b.mu.Lock()
-	if b.models != nil && time.Since(b.modelsAt) < modelsTTL {
+	if !refresh && b.models != nil && time.Since(b.modelsAt) < modelsTTL {
 		models := b.models
 		b.mu.Unlock()
 		return models, nil
@@ -116,16 +124,22 @@ func (b *Bridge) listModels(ctx context.Context) ([]string, error) {
 	if errRun != nil {
 		return nil, fmt.Errorf("agy models: %w (is agy signed in? sign in from the hub's Agents page)", errRun)
 	}
-	var models []string
-	for _, line := range strings.Split(string(out), "\n") {
-		if id, _, _ := strings.Cut(strings.TrimSpace(line), "\t"); id != "" && !strings.Contains(id, " ") {
-			models = append(models, id)
-		}
-	}
+	models := parseModels(string(out))
 	b.mu.Lock()
 	b.models, b.modelsAt = models, time.Now()
 	b.mu.Unlock()
 	return models, nil
+}
+
+func parseModels(out string) []Model {
+	models := []Model{}
+	for _, line := range strings.Split(out, "\n") {
+		id, name, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		if id = strings.TrimSpace(id); id != "" && !strings.Contains(id, " ") {
+			models = append(models, Model{ID: id, Name: strings.TrimSpace(name)})
+		}
+	}
+	return models
 }
 
 type chatRequest struct {
