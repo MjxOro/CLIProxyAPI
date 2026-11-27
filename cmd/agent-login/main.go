@@ -1,7 +1,11 @@
-// Command agent-login runs on the hub host as a user service and lets the hub dashboard
-// sign the host's Antigravity CLI (agy) in. The hub container cannot start host programs,
-// so this helper listens on a unix socket in the hub data directory, which the container
-// mounts as /data and forwards /v8/management/agents/* to.
+// Command agent-login runs on the hub host as a user service. The hub container cannot
+// start host programs, so this helper does it for the hub over a unix socket in the hub
+// data directory (mounted in the container as /data):
+//
+//   - /agy, /agy/login, /agy/code: sign the host's Antigravity CLI (agy) in from the
+//     dashboard (forwarded from /v8/management/agents/*).
+//   - /v1/models, /v1/chat/completions: an OpenAI-compatible API answered by agy with all
+//     tools denied (forwarded from the hub's loopback-only /agent-bridge/v1/*).
 //
 // Usage:
 //
@@ -23,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/agentbridge"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/agentlogin"
 	log "github.com/sirupsen/logrus"
 )
@@ -36,6 +41,7 @@ func main() {
 	socket := flag.String("socket", filepath.Join(home, ".cli-proxy-api", "agent-login.sock"), "unix socket the hub reaches this helper on")
 	agy := flag.String("agy", filepath.Join(home, ".local", "bin", "agy"), "Antigravity CLI binary")
 	script := flag.String("script", "script", "util-linux script(1), which gives agy a terminal")
+	workspace := flag.String("agy-workspace", filepath.Join(home, ".local", "state", "cliproxy-agent-login", "agy-workspace"), "empty directory agy answers bridge requests in")
 	flag.Parse()
 
 	scriptPath, errScript := exec.LookPath(*script)
@@ -47,7 +53,15 @@ func main() {
 	defer stop()
 	service := agentlogin.New(agentlogin.Config{Agy: *agy, Script: scriptPath})
 	defer service.Close()
-	if errServe := serve(ctx, *socket, service.Handler()); errServe != nil {
+	bridge, errBridge := agentbridge.New(agentbridge.Config{Agy: *agy, Workspace: *workspace})
+	if errBridge != nil {
+		log.Errorf("agent login: %v", errBridge)
+		os.Exit(1)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/v1/", bridge.Handler())
+	mux.Handle("/", service.Handler())
+	if errServe := serve(ctx, *socket, mux); errServe != nil {
 		log.Errorf("agent login: %v", errServe)
 		os.Exit(1)
 	}
