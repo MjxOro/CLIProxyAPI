@@ -29,6 +29,7 @@ carrying it, so after the Google login the dashboard needs nothing else.
 | `compose.yml` | yes | `cliproxy-hub` (image `cliproxy-hub:current`) and `cliproxy-hub-auth` (oauth2-proxy) |
 | `deploy.sh` | yes | Build from this checkout and restart; `--install` also installs the systemd unit |
 | `cliproxy-hub.service` | yes | systemd unit: `docker compose up -d --wait --no-build` at boot |
+| `cliproxy-agent-login.service` | yes | systemd user unit for the host-side agent sign-in helper (`cmd/agent-login`); `deploy.sh` installs it |
 | `traefik-route.yml` | yes | Template for the Traefik file route |
 | `.env` | no | Hostname, data dir, Google client, cookie and gate secrets (`.env.example`) |
 | `allowed-emails.txt` | no | Google accounts allowed in, one per line (`allowed-emails.example.txt`) |
@@ -71,7 +72,14 @@ Open `https://<HUB_HOST>/` (it redirects to `/hub.html`), sign in with Google, t
   project with billing on). Google forbids Antigravity and Gemini CLI sign-ins in proxies and
   suspends accounts for it, so the hub offers no Gemini sign-in; a Gemini subscription works
   only in Google's own apps.
+- **Agents on this box → Antigravity CLI (agy) → Sign in**: signs the host's own `agy` in.
+  The host helper starts `agy`'s sign-in, the page shows Google's link, and the code Google
+  shows after you approve is typed back into `agy`, which keeps the login itself; the hub
+  never sees the tokens. Then run `agy` on this box from tern or herdr. Needs `agy` in
+  `~/.local/bin`, Go and util-linux `script` on the host, and lingering
+  (`loginctl enable-linger`) so the user service runs without a login session.
 - **Create an API key** for each machine, server or agent, and copy the setup it shows.
   Revoke keys you no longer use.
 
-Logs: `docker logs -f cliproxy-hub` and `docker logs -f cliproxy-hub-auth`.
+Logs: `docker logs -f cliproxy-hub`, `docker logs -f cliproxy-hub-auth` and
+`journalctl --user -u cliproxy-agent-login -f`.

@@ -97,6 +97,9 @@
     </form>
     <div id="gemini-keys"></div>
 
+    <h2>Agents on this box</h2>
+    <div id="agents"></div>
+
     <h2>API keys</h2>
     <form id="key-form" class="card">
       <div class="name">Create an API key</div>
@@ -451,6 +454,107 @@
       el("div", { class: "row" }, el("div", null, el("div", { class: "name" }, entry.hint), el("div", { class: "muted" }, "gemini · " + (entry.base_url || "Google AI Studio"))), remove));
   }
 
+  // ---- Agents on this box -------------------------------------------------------------
+  // The host's own agent CLIs sign in through a helper on the host (cmd/agent-login): the
+  // link opens Google's page, and the code it shows is typed into agy, which keeps the login.
+
+  let agentTimer = 0;
+  let agentsLoaded = false;
+
+  async function loadAgents() {
+    clearTimeout(agentTimer);
+    try {
+      renderAgy(await api("GET", BASE + "/agents/agy"));
+    } catch (error) {
+      renderAgy({ error: error.message });
+    }
+  }
+
+  async function pollAgyLogin() {
+    clearTimeout(agentTimer);
+    let login;
+    try {
+      login = await api("GET", BASE + "/agents/agy/login");
+    } catch (error) {
+      return renderAgyLogin({ state: "error", error: error.message });
+    }
+    if (login.state === "done") return loadAgents();
+    renderAgyLogin(login);
+    if (login.state === "starting" || login.state === "verifying") agentTimer = setTimeout(pollAgyLogin, 2000);
+  }
+
+  async function startAgyLogin() {
+    try {
+      const login = await api("POST", BASE + "/agents/agy/login");
+      showError("");
+      if (login.state === "done") return loadAgents();
+      renderAgyLogin(login);
+      agentTimer = setTimeout(pollAgyLogin, 1000);
+    } catch (error) {
+      showError("Could not start the agy sign-in: " + error.message);
+    }
+  }
+
+  function renderAgy(status) {
+    let pill = ["Not signed in", "warn"];
+    if (status.error) pill = ["Unavailable", "bad"];
+    else if (!status.installed) pill = ["Not installed", "warn"];
+    else if (status.signed_in) pill = ["Signed in", "ok"];
+    const card = el("div", { class: "card" },
+      el("div", { class: "row" },
+        el("div", null, el("div", { class: "name" }, "Antigravity CLI (agy)"),
+          el("div", { class: "muted" }, "Runs on the hub box; use it from tern or herdr. Google's own program signs in and keeps the login.")),
+        el("span", { class: "pill " + pill[1] }, pill[0])));
+    const detail = status.error || (!status.signed_in && status.detail) || "";
+    if (detail) card.append(el("div", { class: "detail muted" }, detail));
+    if (!status.error && status.installed && !status.signed_in) {
+      const button = el("button", { type: "button", class: "primary" }, "Sign in");
+      button.addEventListener("click", startAgyLogin);
+      card.append(el("div", { class: "actions" }, button));
+    }
+    card.append(el("div", { id: "agy-login" }));
+    $("agents").replaceChildren(card);
+    const state = status.login && status.login.state;
+    if (state && state !== "idle" && state !== "done") pollAgyLogin();
+  }
+
+  function renderAgyLogin(login) {
+    const node = $("agy-login");
+    if (!node) return;
+    const close = el("button", { type: "button" }, login.state === "error" ? "Close" : "Cancel");
+    close.addEventListener("click", async () => {
+      clearTimeout(agentTimer);
+      try { await api("DELETE", BASE + "/agents/agy/login"); } catch (_) { /* already stopped */ }
+      loadAgents();
+    });
+    const parts = [];
+    if (login.state === "starting") parts.push(el("div", { class: "detail muted" }, "Starting agy on the hub box…"));
+    if (login.state === "waiting_code") {
+      const input = el("input", { type: "text", placeholder: "Code from Google's page, or the whole address", autocomplete: "off", autocapitalize: "none", spellcheck: "false" });
+      const submit = el("button", { type: "button", class: "primary" }, "Submit");
+      submit.addEventListener("click", async () => {
+        const code = input.value.trim();
+        if (!code) return;
+        try {
+          renderAgyLogin(await api("POST", BASE + "/agents/agy/code", { code }));
+          showError("");
+          agentTimer = setTimeout(pollAgyLogin, 2000);
+        } catch (error) {
+          showError("Code rejected: " + error.message);
+        }
+      });
+      parts.push(
+        el("div", { class: "step" }, "1. Open the Google sign-in and approve with the account agy should use."),
+        el("div", { class: "actions" }, el("a", { class: "button primary", href: login.url, target: "_blank", rel: "noopener noreferrer" }, "Open Google sign-in"), copyButton(login.url, "Copy link")),
+        el("div", { class: "step" }, "2. Google's page then shows an authorization code. Paste it here; the whole page address works too."),
+        el("div", { class: "row", style: "margin-top:6px" }, input, submit));
+    }
+    if (login.state === "verifying") parts.push(el("div", { class: "detail muted" }, "Signing agy in…"));
+    if (login.state === "error") parts.push(el("div", { class: "detail bad" }, "Sign-in failed: " + login.error));
+    parts.push(el("div", { class: "actions" }, close));
+    node.replaceChildren(...parts);
+  }
+
   // ---- Page ----------------------------------------------------------------------------
 
   function render(data) {
@@ -502,6 +606,10 @@
       $("content").classList.remove("hidden");
       $("logout").classList.toggle("hidden", !key);
       showError("");
+      if (!agentsLoaded) {
+        agentsLoaded = true;
+        loadAgents();
+      }
     } catch (error) {
       if (error.status === 401 || error.status === 403) {
         const hadKey = Boolean(key);

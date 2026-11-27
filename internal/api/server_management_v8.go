@@ -46,6 +46,7 @@ func (s *Server) registerManagementV8Routes() {
 	v8.DELETE("/access/machines/:id", s.mgmt.DeleteMachineKey)
 	v8.POST("/credentials/gemini-keys", s.mgmt.AddHubGeminiKey)
 	v8.DELETE("/credentials/gemini-keys/:id", s.mgmt.DeleteHubGeminiKey)
+	v8.Any("/agents/*path", s.mgmt.ProxyAgentLogin)
 
 	v8.GET("/credentials", s.mgmt.ListAuthFiles)
 	v8.POST("/credentials", s.mgmt.UploadAuthFileV8)

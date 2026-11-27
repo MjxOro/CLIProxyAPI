@@ -1,0 +1,12 @@
+# User service on the hub host: lets the dashboard sign the host's agy in (cmd/agent-login).
+# deploy.sh renders @HUB_DATA_DIR@ and installs it to ~/.config/systemd/user/; it needs
+# lingering (loginctl enable-linger) to run without a login session.
+[Unit]
+Description=CLIProxyAPI hub agent sign-in helper
+
+[Service]
+ExecStart=%h/.local/bin/cliproxy-agent-login --socket @HUB_DATA_DIR@/agent-login.sock --agy %h/.local/bin/agy
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
