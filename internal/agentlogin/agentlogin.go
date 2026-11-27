@@ -97,12 +97,13 @@ type Status struct {
 	Login     Login  `json:"login"`
 }
 
-// Service runs at most one sign-in at a time.
+// Service runs at most one sign-in at a time and keeps the latest quota reading.
 type Service struct {
 	cfg     Config
 	startMu sync.Mutex
 	mu      sync.Mutex
 	cur     *session
+	quotas  quotaCache
 }
 
 // New returns a Service for the given programs.
@@ -255,6 +256,7 @@ func (s *Service) awaitSignIn(sess *session) {
 		if signedIn {
 			sess.transition(StateVerifying, StateDone)
 			sess.stop()
+			s.forgetQuota() // a different account may have signed in
 			return
 		}
 		if time.Now().After(deadline) {
@@ -266,6 +268,7 @@ func (s *Service) awaitSignIn(sess *session) {
 		case <-sess.exited:
 			if signedIn, _, _ = s.signedIn(context.Background()); signedIn {
 				sess.transition(StateVerifying, StateDone)
+				s.forgetQuota()
 				return
 			}
 			sess.fail("agy exited without signing in: " + lastLines(sess.output(), 3))
@@ -490,6 +493,7 @@ func removeDir(dir string) {
 //	POST   /agy/login  start a sign-in
 //	DELETE /agy/login  cancel it
 //	POST   /agy/code   {"code": "..."} finish it
+//	GET    /agy/quota  latest quota reading (?refresh=1 waits for a new one)
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /agy", func(w http.ResponseWriter, r *http.Request) {
@@ -527,6 +531,9 @@ func (s *Service) Handler() http.Handler {
 		default:
 			writeJSON(w, http.StatusOK, login)
 		}
+	})
+	mux.HandleFunc("GET /agy/quota", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.Quota(r.Context(), r.URL.Query().Get("refresh") != ""))
 	})
 	return mux
 }
