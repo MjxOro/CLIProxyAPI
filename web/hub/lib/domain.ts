@@ -53,8 +53,13 @@ export const toneOfUsage = (used: number | null, exhausted: boolean): Tone | "no
 /** Splits an account's windows into the short (5h) and long (weekly) columns used by the quota matrix. */
 export function splitWindows(account: Account): { short: QuotaWindow | undefined; long: QuotaWindow | undefined; other: QuotaWindow[] } {
   const windows = account.quota_windows ?? [];
-  // agy reports gemini-5h / gemini-weekly; its third-party (3p-*) buckets go under "other".
-  const short = windows.find((w) => w.name === "5h") ?? windows.find((w) => w.name === "gemini-5h") ?? windows.find((w) => w.name === "primary" && !w.weekly);
+  // agy reports gemini-5h / gemini-weekly first; on plans without a Gemini 5-hour bucket its
+  // third-party 5-hour bucket fills the 5-hour column. Remaining buckets go under "other".
+  const short =
+    windows.find((w) => w.name === "5h") ??
+    windows.find((w) => w.name === "gemini-5h") ??
+    windows.find((w) => w.name === "primary" && !w.weekly) ??
+    windows.find((w) => w.name.endsWith("-5h"));
   const long =
     windows.find((w) => w.name === "7d") ??
     windows.find((w) => w.name === "gemini-weekly") ??
