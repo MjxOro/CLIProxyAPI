@@ -10,7 +10,6 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/home"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/hubstats"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/redisqueue"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
@@ -138,8 +137,8 @@ func (s *Service) Run(ctx context.Context) error {
 	// handlers no longer depend on legacy clients; pass nil slice initially
 	s.server = api.NewServer(cfg, s.coreManager, s.accessManager, s.configPath, s.serverOptions...)
 	if s.configPath != "" && s.hubStatsStop == nil {
-		// Dashboard counters live next to the config so they survive restarts and redeploys.
-		s.hubStatsStop = hubstats.Default().PersistTo(filepath.Join(filepath.Dir(s.configPath), "hubstats.json"), 15*time.Second)
+		// Dashboard activity and quota windows live next to the config, in hub.db.
+		s.hubStatsStop = s.startHubStats(filepath.Dir(s.configPath))
 	}
 	s.syncPluginRuntimeConfig(ctx)
 	if homeEnabled {

@@ -2,12 +2,26 @@ package hubstats
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
+
+// openTracker returns a tracker on a fresh database file, closed when the test ends.
+func openTracker(t *testing.T, path string) *Tracker {
+	t.Helper()
+	tracker := NewTracker()
+	if errOpen := tracker.Open(path, ""); errOpen != nil {
+		t.Fatal(errOpen)
+	}
+	t.Cleanup(tracker.Close)
+	return tracker
+}
 
 func TestKeyHintKeepsNameAndHidesSecret(t *testing.T) {
 	for key, want := range map[string]string{
@@ -23,8 +37,8 @@ func TestKeyHintKeepsNameAndHidesSecret(t *testing.T) {
 }
 
 func TestTrackerAttributesUsageToClientAndCredential(t *testing.T) {
-	tracker := NewTracker()
-	now := time.Unix(1_800_000_000, 0)
+	tracker := openTracker(t, filepath.Join(t.TempDir(), "hub.db"))
+	now := time.Unix(1_800_000_000, 0).UTC()
 	tracker.now = func() time.Time { return now }
 
 	tracker.ObserveClient("laptop-4f1c9a0e2b7d5c3a", "100.64.0.7", "claude-cli/2.1.300 (external, cli)")
@@ -43,13 +57,13 @@ func TestTrackerAttributesUsageToClientAndCredential(t *testing.T) {
 		t.Fatalf("clients = %+v, want 2", snapshot.Clients)
 	}
 	laptop := snapshot.Clients[0]
-	if laptop.Key != "laptop-…5c3a" || laptop.LastIP != "100.64.0.8" || laptop.Requests != 2 || !strings.Contains(laptop.UserAgent, "2.1.301") {
+	if laptop.Key != "laptop-…5c3a" || laptop.LastIP != "100.64.0.8" || laptop.Requests != 2 || !strings.Contains(laptop.UserAgent, "2.1.301") || !laptop.LastSeen.Equal(now) {
 		t.Fatalf("most recent client = %+v", laptop)
 	}
 	if laptop.Usage.Requests != 2 || laptop.Usage.Failures != 1 || laptop.Usage.CacheReadTokens != 1000 || laptop.Usage.CacheWriteTokens != 200 {
 		t.Fatalf("client usage = %+v", laptop.Usage)
 	}
-	if a := snapshot.Accounts["claude-a.json"]; a.Requests != 1 || a.InputTokens != 10 || a.OutputTokens != 5 {
+	if a := snapshot.Accounts["claude-a.json"]; a.Requests != 1 || a.InputTokens != 10 || a.OutputTokens != 5 || !a.LastRequestAt.Equal(now) {
 		t.Fatalf("credential usage = %+v", a)
 	}
 	if len(snapshot.Rejected) != 1 || snapshot.Rejected[0].IP != "100.64.0.42" || snapshot.Rejected[0].Attempts != 1 {
@@ -60,21 +74,90 @@ func TestTrackerAttributesUsageToClientAndCredential(t *testing.T) {
 			t.Fatalf("snapshot leaks the client key: %q", client.Key)
 		}
 	}
+
+	// A later batch adds to the saved counts instead of replacing them.
+	tracker.ObserveClient("laptop-4f1c9a0e2b7d5c3a", "100.64.0.8", "claude-cli/2.1.301 (external, cli)")
+	tracker.HandleUsage(ctx, coreusage.Record{APIKey: "laptop-4f1c9a0e2b7d5c3a", AuthID: "claude-a.json", RequestedAt: now, Detail: coreusage.Detail{InputTokens: 5}})
+	snapshot = tracker.Snapshot()
+	if snapshot.Clients[0].Requests != 3 || snapshot.Accounts["claude-a.json"].InputTokens != 15 {
+		t.Fatalf("after a second batch: client %+v, account %+v", snapshot.Clients[0], snapshot.Accounts["claude-a.json"])
+	}
 }
 
-func TestTrackerEvictsLeastRecentlySeenClient(t *testing.T) {
+func TestActivityAndQuotaSurviveRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub.db")
+	first := NewTracker()
+	if errOpen := first.Open(path, ""); errOpen != nil {
+		t.Fatal(errOpen)
+	}
+	observed := time.Date(2026, 11, 27, 20, 0, 0, 0, time.UTC)
+	first.ObserveClient("laptop-0123456789abcdef0123456789abcdef", "100.64.0.2", "claude-cli/2.1")
+	first.HandleUsage(context.Background(), coreusage.Record{APIKey: "laptop-0123456789abcdef0123456789abcdef", AuthID: "claude-a.json",
+		Model: "claude-opus-5-5", Detail: coreusage.Detail{InputTokens: 120, OutputTokens: 30}})
+	first.SaveQuota("claude-a.json", SavedQuota{Provider: "claude", ObservedAt: observed, State: []byte(`{"signals":{"x":"1"}}`)})
+	first.SaveQuota("claude-a.json", SavedQuota{Provider: "claude", ObservedAt: observed.Add(-time.Hour), State: []byte(`{"old":true}`)})
+	first.Close() // saves what is still buffered
+
+	if info, errStat := os.Stat(path); errStat != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("database file = %v, %v", info, errStat)
+	}
+	second := openTracker(t, path)
+	snapshot := second.Snapshot()
+	if len(snapshot.Clients) != 1 || snapshot.Clients[0].Usage.InputTokens != 120 || snapshot.Accounts["claude-a.json"].OutputTokens != 30 {
+		t.Fatalf("after restart: %+v", snapshot)
+	}
+	quota, ok := second.Quotas()["claude-a.json"]
+	if !ok || !quota.ObservedAt.Equal(observed) || string(quota.State) != `{"signals":{"x":"1"}}` || quota.Provider != "claude" {
+		t.Fatalf("saved quota after restart = %+v, %v", quota, ok)
+	}
+}
+
+func TestOpenImportsLegacyJSONOnce(t *testing.T) {
+	dir := t.TempDir()
+	legacyPath := filepath.Join(dir, "hubstats.json")
+	day := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC).Unix()
+	legacy := map[string]any{
+		"clients":  []map[string]any{{"id": "k1", "key": "laptop-…44ee", "last_seen": "2026-11-27T20:00:00Z", "requests": 7, "usage": map[string]any{"requests": 5, "input_tokens": 500}}},
+		"rejected": []map[string]any{{"ip": "203.0.113.9", "attempts": 3, "last_seen": "2026-11-26T01:00:00Z"}},
+		"accounts": map[string]any{"claude-a.json": map[string]any{"requests": 9, "input_tokens": 900}},
+		// Today: two hours kept hourly, and the day total also holds an hour no longer kept.
+		"hourly": []map[string]any{
+			{"kind": "account", "id": "claude-a.json", "start": day + 19*3600, "requests": 2, "input_tokens": 20},
+			{"kind": "account", "id": "claude-a.json", "start": day + 20*3600, "requests": 1, "input_tokens": 10},
+		},
+		"daily": []map[string]any{
+			{"kind": "account", "id": "claude-a.json", "start": day, "requests": 4, "input_tokens": 70},
+			{"kind": "machine", "id": "k1", "start": day - 86400, "requests": 5, "input_tokens": 500},
+		},
+	}
+	data, _ := json.Marshal(legacy)
+	if errWrite := os.WriteFile(legacyPath, data, 0o600); errWrite != nil {
+		t.Fatal(errWrite)
+	}
 	tracker := NewTracker()
-	now := time.Unix(1_800_000_000, 0)
-	tracker.now = func() time.Time { return now }
-	for i := range maxEntries + 1 {
-		now = now.Add(time.Second)
-		tracker.ObserveClient("machine-"+strings.Repeat("x", 8)+string(rune('a'+i%26))+time.Duration(i).String(), "100.64.0.1", "")
+	if errOpen := tracker.Open(filepath.Join(dir, "hub.db"), legacyPath); errOpen != nil {
+		t.Fatal(errOpen)
+	}
+	t.Cleanup(tracker.Close)
+
+	if _, errStat := os.Stat(legacyPath + ".imported"); errStat != nil {
+		t.Fatalf("legacy file not renamed: %v", errStat)
 	}
 	snapshot := tracker.Snapshot()
-	if len(snapshot.Clients) != maxEntries {
-		t.Fatalf("clients = %d, want %d", len(snapshot.Clients), maxEntries)
+	if len(snapshot.Clients) != 1 || snapshot.Clients[0].Requests != 7 || snapshot.Clients[0].Usage.InputTokens != 500 ||
+		snapshot.Accounts["claude-a.json"].InputTokens != 900 || len(snapshot.Rejected) != 1 || snapshot.Rejected[0].Attempts != 3 {
+		t.Fatalf("imported snapshot = %+v", snapshot)
 	}
-	if first := snapshot.Clients[len(snapshot.Clients)-1]; !first.LastSeen.Equal(time.Unix(1_800_000_002, 0)) {
-		t.Fatalf("oldest retained client seen at %v, want the first one evicted", first.LastSeen)
+	now := time.Unix(day+20*3600+600, 0)
+	month, _ := tracker.History("30d", now)
+	if len(month.Accounts) != 1 || month.Accounts[0].Points[29].Requests != 4 || month.Accounts[0].Points[29].InputTokens != 70 {
+		t.Fatalf("imported daily account history = %+v", month.Accounts)
+	}
+	if len(month.Machines) != 1 || month.Machines[0].Points[28].InputTokens != 500 {
+		t.Fatalf("imported daily machine history = %+v", month.Machines)
+	}
+	day24, _ := tracker.History("24h", now)
+	if points := day24.Accounts[0].Points; points[22].Requests != 2 || points[23].Requests != 1 {
+		t.Fatalf("imported hourly history = %+v", points[20:])
 	}
 }

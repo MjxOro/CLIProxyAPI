@@ -11,7 +11,7 @@ import (
 
 func TestHistoryBucketsByHourAndUTCDay(t *testing.T) {
 	now := time.Date(2026, 11, 27, 20, 30, 0, 0, time.UTC)
-	tracker := NewTracker()
+	tracker := openTracker(t, filepath.Join(t.TempDir(), "hub.db"))
 	tracker.now = func() time.Time { return now }
 	const laptop, desktop = "laptop-0123456789abcdef0123456789abcdef", "desktop-0123456789abcdef0123456789abcdef"
 	ctx := context.Background()
@@ -23,6 +23,7 @@ func TestHistoryBucketsByHourAndUTCDay(t *testing.T) {
 	record(desktop, "claude-b.json", now.Add(-3*time.Hour), 7, false)                          // 17:00
 	record(laptop, "claude-a.json", now.Add(-26*time.Hour), 1000, false)                       // outside 24h, inside 7d
 	record(laptop, "claude-a.json", time.Date(2026, 11, 20, 23, 59, 0, 0, time.UTC), 5, false) // Nov 20 UTC
+	record(laptop, "claude-a.json", now.Add(-200*24*time.Hour), 9, false)                      // outside every range
 
 	day, errDay := tracker.History("24h", now)
 	if errDay != nil {
@@ -55,50 +56,22 @@ func TestHistoryBucketsByHourAndUTCDay(t *testing.T) {
 	if points[29].InputTokens != 150 || points[28].InputTokens != 1000 || points[22].InputTokens != 5 {
 		t.Fatalf("30d claude-a days = today %+v, yesterday %+v, Nov 20 %+v", points[29], points[28], points[22])
 	}
+	var total int64
+	for _, point := range points {
+		total += point.InputTokens
+	}
+	if total != 1155 {
+		t.Fatalf("30d claude-a input = %d, want 1155 (the 200-day-old request is outside)", total)
+	}
 
 	if _, errRange := tracker.History("1y", now); errRange == nil {
 		t.Fatal("unknown range accepted")
 	}
 }
 
-func TestHistoryPrunesAndPersists(t *testing.T) {
-	now := time.Date(2026, 11, 27, 20, 0, 0, 0, time.UTC)
-	tracker := NewTracker()
-	tracker.now = func() time.Time { return now }
-	ctx := context.Background()
-	tracker.HandleUsage(ctx, coreusage.Record{AuthID: "old.json", RequestedAt: now.Add(-100 * 24 * time.Hour), Detail: coreusage.Detail{InputTokens: 1}})
-	tracker.HandleUsage(ctx, coreusage.Record{AuthID: "week.json", RequestedAt: now.Add(-9 * 24 * time.Hour), Detail: coreusage.Detail{InputTokens: 2}})
-	now = now.Add(time.Hour) // the next hour's first record prunes expired buckets
-	tracker.HandleUsage(ctx, coreusage.Record{AuthID: "new.json", RequestedAt: now, Detail: coreusage.Detail{InputTokens: 3}})
-
-	for key := range tracker.hourly {
-		if key.id != "new.json" {
-			t.Fatalf("hourly bucket kept past 8 days: %+v", key)
-		}
-	}
-	for key := range tracker.daily {
-		if key.id == "old.json" {
-			t.Fatalf("daily bucket kept past 92 days: %+v", key)
-		}
-	}
-
-	path := filepath.Join(t.TempDir(), "hubstats.json")
-	if errSave := tracker.Save(path); errSave != nil {
-		t.Fatal(errSave)
-	}
-	restored := NewTracker()
-	restored.now = func() time.Time { return now }
-	if errLoad := restored.Load(path); errLoad != nil {
-		t.Fatal(errLoad)
-	}
-	history, _ := restored.History("30d", now)
-	ids := map[string]int64{}
-	for _, series := range history.Accounts {
-		for _, point := range series.Points {
-			ids[series.ID] += point.InputTokens
-		}
-	}
-	if len(ids) != 2 || ids["week.json"] != 2 || ids["new.json"] != 3 {
-		t.Fatalf("restored 30d history = %v", ids)
+func TestHistoryWithoutDatabaseIsEmpty(t *testing.T) {
+	history, errHistory := NewTracker().History("7d", time.Now())
+	if errHistory != nil || len(history.Buckets) != 168 || len(history.Accounts) != 0 || history.Machines == nil {
+		t.Fatalf("history without a database = %+v, %v", history, errHistory)
 	}
 }

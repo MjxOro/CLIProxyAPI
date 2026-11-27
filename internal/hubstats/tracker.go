@@ -1,22 +1,26 @@
-// Package hubstats keeps activity counters for the hub dashboard: which client keys
-// (machines) use the proxy, from where, and how many tokens each client and each upstream
-// credential consumed. PersistTo keeps them in a JSON file across restarts.
+// Package hubstats keeps the hub dashboard's activity data in a SQLite database: every
+// upstream request (account, machine, model, tokens), the client keys (machines) that use
+// the proxy and from where, rejected clients, and the last quota windows each account
+// reported. Request handling only appends to an in-memory buffer; a background writer
+// saves it every few seconds, and readers flush it first.
 package hubstats
 
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
+	log "github.com/sirupsen/logrus"
 )
 
-// maxEntries bounds each table; the least recently seen entry is evicted first.
-const maxEntries = 256
+// maxPendingEvents bounds the unsaved request buffer if the database stops accepting
+// writes; older unsaved events are dropped first.
+const maxPendingEvents = 100_000
 
 // TokenUsage counts upstream model requests and tokens.
 type TokenUsage struct {
@@ -50,38 +54,63 @@ type RejectedClient struct {
 	LastSeen  time.Time `json:"last_seen"`
 }
 
-// Snapshot is a consistent copy of the tracker tables.
+// Snapshot is the dashboard's view of the activity tables.
 type Snapshot struct {
 	Clients  []Client              `json:"clients"`
 	Rejected []RejectedClient      `json:"rejected"`
 	Accounts map[string]TokenUsage `json:"accounts"`
 }
 
-// Tracker aggregates client and credential activity. It is safe for concurrent use.
+// SavedQuota is the last quota state an account reported, kept across restarts.
+type SavedQuota struct {
+	Provider   string
+	ObservedAt time.Time
+	// State is the provider quota state as JSON (coreauth.QuotaState).
+	State []byte
+}
+
+// event is one upstream request, or an aggregate imported from the old JSON file.
+type event struct {
+	at       time.Time
+	authID   string
+	keyID    string
+	provider string
+	model    string
+	point    Point
+}
+
+// pending holds writes not yet saved.
+type pending struct {
+	events   []event
+	clients  map[string]*Client         // Requests is the unsaved increment
+	rejected map[string]*RejectedClient // Attempts is the unsaved increment
+	quotas   map[string]SavedQuota
+}
+
+func newPending() pending {
+	return pending{clients: map[string]*Client{}, rejected: map[string]*RejectedClient{}, quotas: map[string]SavedQuota{}}
+}
+
+func (p *pending) empty() bool {
+	return len(p.events) == 0 && len(p.clients) == 0 && len(p.rejected) == 0 && len(p.quotas) == 0
+}
+
+// Tracker records activity and serves it from the database. It is safe for concurrent
+// use; until Open succeeds it records nothing and reports empty tables.
 type Tracker struct {
-	mu       sync.Mutex
-	clients  map[string]*Client
-	rejected map[string]*RejectedClient
-	accounts map[string]*TokenUsage
-	// hourly and daily hold usage history per account and machine (see history.go).
-	hourly   map[historyKey]*Point
-	daily    map[historyKey]*Point
-	prunedAt time.Time
-	// changes counts table updates so persistence can skip writes when nothing changed.
-	changes uint64
+	mu      sync.Mutex
+	pending pending
+	// flushMu serializes saving, so a reader's flush and the writer's never interleave.
+	flushMu sync.Mutex
+	db      *sql.DB
+	stop    chan struct{}
+	done    chan struct{}
 	now     func() time.Time
 }
 
-// NewTracker returns an empty tracker.
+// NewTracker returns a tracker without a database.
 func NewTracker() *Tracker {
-	return &Tracker{
-		clients:  make(map[string]*Client),
-		rejected: make(map[string]*RejectedClient),
-		accounts: make(map[string]*TokenUsage),
-		hourly:   make(map[historyKey]*Point),
-		daily:    make(map[historyKey]*Point),
-		now:      time.Now,
-	}
+	return &Tracker{pending: newPending(), now: time.Now}
 }
 
 var defaultTracker = NewTracker()
@@ -93,117 +122,147 @@ func init() {
 // Default returns the process-wide tracker fed by the API middleware and usage records.
 func Default() *Tracker { return defaultTracker }
 
+func (t *Tracker) open() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.db != nil
+}
+
 // ObserveClient records an authenticated request from a client key.
 func (t *Tracker) ObserveClient(key, ip, userAgent string) {
-	if t == nil {
+	if t == nil || !t.open() {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	client := t.clientLocked(key)
+	id := KeyID(key)
+	client := t.pending.clients[id]
+	if client == nil {
+		client = &Client{ID: id, Key: KeyHint(key)}
+		t.pending.clients[id] = client
+	}
 	client.LastSeen = t.now()
 	client.LastIP = ip
 	client.UserAgent = truncate(userAgent)
 	client.Requests++
-	t.changes++
 }
 
 // ObserveRejected records a request that failed client authentication.
 func (t *Tracker) ObserveRejected(ip, userAgent string) {
-	if t == nil {
+	if t == nil || !t.open() {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	entry := t.rejected[ip]
+	entry := t.pending.rejected[ip]
 	if entry == nil {
-		evictOldest(t.rejected, func(e *RejectedClient) time.Time { return e.LastSeen })
 		entry = &RejectedClient{IP: ip}
-		t.rejected[ip] = entry
+		t.pending.rejected[ip] = entry
 	}
 	entry.LastSeen = t.now()
 	entry.UserAgent = truncate(userAgent)
 	entry.Attempts++
-	t.changes++
 }
 
-// HandleUsage implements usage.Plugin, attributing each upstream request to its client
-// key and to the credential that served it.
+// HandleUsage implements usage.Plugin: one event per upstream request, attributed to the
+// credential that served it and the client key that asked.
 func (t *Tracker) HandleUsage(_ context.Context, record coreusage.Record) {
-	if t == nil {
+	if t == nil || !t.open() {
 		return
 	}
 	at := record.RequestedAt
 	if at.IsZero() {
 		at = t.now()
 	}
+	ev := event{
+		at:       at,
+		authID:   strings.TrimSpace(record.AuthID),
+		provider: strings.TrimSpace(record.Provider),
+		model:    strings.TrimSpace(record.Model),
+		point:    pointFromRecord(record),
+	}
+	if strings.TrimSpace(record.APIKey) != "" {
+		ev.keyID = KeyID(record.APIKey)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.changes++
-	if strings.TrimSpace(record.APIKey) != "" {
-		addUsage(&t.clientLocked(record.APIKey).Usage, record, at)
+	if len(t.pending.events) >= maxPendingEvents {
+		t.pending.events = t.pending.events[1:]
 	}
-	if authID := strings.TrimSpace(record.AuthID); authID != "" {
-		usage := t.accounts[authID]
-		if usage == nil {
-			evictOldest(t.accounts, func(u *TokenUsage) time.Time { return u.LastRequestAt })
-			usage = &TokenUsage{}
-			t.accounts[authID] = usage
-		}
-		addUsage(usage, record, at)
-	}
-	t.recordHistoryLocked(record, at)
+	t.pending.events = append(t.pending.events, ev)
 }
 
-// Snapshot copies the tables, most recently seen first.
+// SaveQuota keeps an account's latest quota state; older observations are ignored.
+func (t *Tracker) SaveQuota(authID string, quota SavedQuota) {
+	if t == nil || !t.open() || authID == "" || quota.ObservedAt.IsZero() {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if current, ok := t.pending.quotas[authID]; ok && !quota.ObservedAt.After(current.ObservedAt) {
+		return
+	}
+	t.pending.quotas[authID] = quota
+}
+
+// Snapshot returns the clients, rejected clients and per-account totals.
 func (t *Tracker) Snapshot() Snapshot {
 	snapshot := Snapshot{Clients: []Client{}, Rejected: []RejectedClient{}, Accounts: map[string]TokenUsage{}}
-	if t == nil {
+	db := t.flushForRead()
+	if db == nil {
 		return snapshot
+	}
+	loaded, errLoad := loadSnapshot(db)
+	if errLoad != nil {
+		log.Warnf("hub stats: read activity: %v", errLoad)
+		return snapshot
+	}
+	return loaded
+}
+
+// Quotas returns the last saved quota state of every account.
+func (t *Tracker) Quotas() map[string]SavedQuota {
+	db := t.flushForRead()
+	if db == nil {
+		return map[string]SavedQuota{}
+	}
+	quotas, errLoad := loadQuotas(db)
+	if errLoad != nil {
+		log.Warnf("hub stats: read saved quotas: %v", errLoad)
+		return map[string]SavedQuota{}
+	}
+	return quotas
+}
+
+// flushForRead saves pending writes so a read sees them, and returns the database.
+func (t *Tracker) flushForRead() *sql.DB {
+	if t == nil {
+		return nil
+	}
+	if errFlush := t.flush(); errFlush != nil {
+		log.Warnf("hub stats: %v", errFlush)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for _, client := range t.clients {
-		snapshot.Clients = append(snapshot.Clients, *client)
-	}
-	for _, rejected := range t.rejected {
-		snapshot.Rejected = append(snapshot.Rejected, *rejected)
-	}
-	for id, usage := range t.accounts {
-		snapshot.Accounts[id] = *usage
-	}
-	sort.Slice(snapshot.Clients, func(i, j int) bool { return snapshot.Clients[i].LastSeen.After(snapshot.Clients[j].LastSeen) })
-	sort.Slice(snapshot.Rejected, func(i, j int) bool { return snapshot.Rejected[i].LastSeen.After(snapshot.Rejected[j].LastSeen) })
-	return snapshot
+	return t.db
 }
 
-func (t *Tracker) clientLocked(key string) *Client {
-	id := KeyID(key)
-	client := t.clients[id]
-	if client == nil {
-		evictOldest(t.clients, func(c *Client) time.Time { return c.LastSeen })
-		client = &Client{ID: id, Key: KeyHint(key)}
-		t.clients[id] = client
-	}
-	return client
-}
-
-func addUsage(usage *TokenUsage, record coreusage.Record, at time.Time) {
-	usage.Requests++
-	if record.Failed {
-		usage.Failures++
-	}
-	usage.InputTokens += record.Detail.InputTokens
-	usage.OutputTokens += record.Detail.OutputTokens
+func pointFromRecord(record coreusage.Record) Point {
 	cacheRead := record.Detail.CacheReadTokens
 	if cacheRead == 0 {
 		cacheRead = record.Detail.CachedTokens
 	}
-	usage.CacheReadTokens += cacheRead
-	usage.CacheWriteTokens += record.Detail.CacheCreationTokens
-	if at.After(usage.LastRequestAt) {
-		usage.LastRequestAt = at
+	point := Point{
+		Requests:         1,
+		InputTokens:      record.Detail.InputTokens,
+		OutputTokens:     record.Detail.OutputTokens,
+		CacheReadTokens:  cacheRead,
+		CacheWriteTokens: record.Detail.CacheCreationTokens,
 	}
+	if record.Failed {
+		point.Failures = 1
+	}
+	return point
 }
 
 // KeyHint renders a client key without revealing it: a readable name prefix such as
@@ -235,19 +294,4 @@ func truncate(value string) string {
 		return strings.ToValidUTF8(value[:maxLen], "")
 	}
 	return value
-}
-
-// evictOldest makes room for one new entry when table is full.
-func evictOldest[V any](table map[string]V, lastSeen func(V) time.Time) {
-	if len(table) < maxEntries {
-		return
-	}
-	var oldestKey string
-	var oldest time.Time
-	for key, value := range table {
-		if seen := lastSeen(value); oldestKey == "" || seen.Before(oldest) {
-			oldestKey, oldest = key, seen
-		}
-	}
-	delete(table, oldestKey)
 }

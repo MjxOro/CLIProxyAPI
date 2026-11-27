@@ -1,22 +1,13 @@
 package hubstats
 
 import (
+	"database/sql"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
-
-	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
 
-// History retention: hourly buckets back the 24h and 7d views, daily buckets (UTC days)
-// the 30d and 90d views. Both keep one bucket of slack for the partial current one.
-const (
-	hourlyRetention = 8 * 24 * time.Hour
-	dailyRetention  = 92 * 24 * time.Hour
-)
-
-// Series kinds.
+// Series kinds (usage_totals.kind).
 const (
 	kindAccount = "account"
 	kindMachine = "machine"
@@ -34,21 +25,6 @@ type Point struct {
 
 func (p Point) tokens() int64 {
 	return p.InputTokens + p.OutputTokens + p.CacheReadTokens + p.CacheWriteTokens
-}
-
-// historyKey identifies one bucket of one account or machine.
-type historyKey struct {
-	kind  string
-	id    string
-	start int64 // bucket start, unix seconds UTC
-}
-
-// historyEntry is a bucket as saved to disk.
-type historyEntry struct {
-	Kind  string `json:"kind"`
-	ID    string `json:"id"`
-	Start int64  `json:"start"`
-	Point
 }
 
 // HistorySeries is one account's or machine's points, aligned with History.Buckets.
@@ -77,46 +53,9 @@ var historyRanges = map[string]struct {
 	"90d": {24 * time.Hour, 90},
 }
 
-// recordHistoryLocked adds one usage record to the hourly and daily buckets of its
-// account and machine. The caller holds t.mu.
-func (t *Tracker) recordHistoryLocked(record coreusage.Record, at time.Time) {
-	point := pointFromRecord(record)
-	hour := at.UTC().Truncate(time.Hour).Unix()
-	day := at.UTC().Truncate(24 * time.Hour).Unix()
-	add := func(kind, id string) {
-		addPoint(t.hourly, historyKey{kind: kind, id: id, start: hour}, point)
-		addPoint(t.daily, historyKey{kind: kind, id: id, start: day}, point)
-	}
-	if authID := strings.TrimSpace(record.AuthID); authID != "" {
-		add(kindAccount, authID)
-	}
-	if strings.TrimSpace(record.APIKey) != "" {
-		add(kindMachine, KeyID(record.APIKey))
-	}
-	if now := t.now().UTC().Truncate(time.Hour); !now.Equal(t.prunedAt) {
-		t.pruneHistoryLocked(now)
-		t.prunedAt = now
-	}
-}
-
-func (t *Tracker) pruneHistoryLocked(now time.Time) {
-	hourlyCutoff := now.Add(-hourlyRetention).Unix()
-	for key := range t.hourly {
-		if key.start < hourlyCutoff {
-			delete(t.hourly, key)
-		}
-	}
-	dailyCutoff := now.Add(-dailyRetention).Unix()
-	for key := range t.daily {
-		if key.start < dailyCutoff {
-			delete(t.daily, key)
-		}
-	}
-}
-
 // History returns usage for rangeName ("24h", "7d", "30d" or "90d") ending with the
 // bucket that contains now. Series without activity in the range are left out; the rest
-// are ordered by total tokens, busiest first.
+// are ordered by activity, busiest first.
 func (t *Tracker) History(rangeName string, now time.Time) (History, error) {
 	spec, ok := historyRanges[rangeName]
 	if !ok {
@@ -124,7 +63,13 @@ func (t *Tracker) History(rangeName string, now time.Time) (History, error) {
 	}
 	last := now.UTC().Truncate(spec.step)
 	first := last.Add(-time.Duration(spec.count-1) * spec.step)
-	history := History{Range: rangeName, Granularity: "hour", Buckets: make([]time.Time, spec.count)}
+	history := History{
+		Range:       rangeName,
+		Granularity: "hour",
+		Buckets:     make([]time.Time, spec.count),
+		Accounts:    []HistorySeries{},
+		Machines:    []HistorySeries{},
+	}
 	if spec.step == 24*time.Hour {
 		history.Granularity = "day"
 	}
@@ -132,33 +77,57 @@ func (t *Tracker) History(rangeName string, now time.Time) (History, error) {
 		history.Buckets[i] = first.Add(time.Duration(i) * spec.step)
 	}
 
-	series := map[string]map[string][]Point{kindAccount: {}, kindMachine: {}}
-	t.mu.Lock()
-	buckets := t.hourly
-	if spec.step == 24*time.Hour {
-		buckets = t.daily
+	db := t.flushForRead()
+	if db == nil {
+		return history, nil
 	}
-	firstUnix, lastUnix, stepSeconds := first.Unix(), last.Unix(), int64(spec.step/time.Second)
-	for key, point := range buckets {
-		if key.start < firstUnix || key.start > lastUnix {
-			continue
-		}
-		byID := series[key.kind]
-		if byID == nil {
-			continue
-		}
-		points := byID[key.id]
-		if points == nil {
-			points = make([]Point, spec.count)
-			byID[key.id] = points
-		}
-		points[(key.start-firstUnix)/stepSeconds] = *point
+	end := last.Add(spec.step)
+	var errQuery error
+	if history.Accounts, errQuery = querySeries(db, "auth_id", first, end, spec.step, spec.count); errQuery != nil {
+		return History{}, fmt.Errorf("read account history: %w", errQuery)
 	}
-	t.mu.Unlock()
-
-	history.Accounts = sortedSeries(series[kindAccount])
-	history.Machines = sortedSeries(series[kindMachine])
+	if history.Machines, errQuery = querySeries(db, "key_id", first, end, spec.step, spec.count); errQuery != nil {
+		return History{}, fmt.Errorf("read machine history: %w", errQuery)
+	}
 	return history, nil
+}
+
+// querySeries sums usage_events per id and bucket. column is "auth_id" or "key_id".
+func querySeries(db *sql.DB, column string, first, end time.Time, step time.Duration, count int) ([]HistorySeries, error) {
+	if column != "auth_id" && column != "key_id" {
+		return nil, fmt.Errorf("unknown series column %q", column)
+	}
+	rows, errQuery := db.Query(`SELECT `+column+`, (at / 1000 - ?) / ?, SUM(requests), SUM(failures), SUM(input_tokens),
+		SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens)
+		FROM usage_events WHERE `+column+` <> '' AND at >= ? AND at < ? GROUP BY 1, 2`,
+		first.Unix(), int64(step/time.Second), first.UnixMilli(), end.UnixMilli())
+	if errQuery != nil {
+		return nil, errQuery
+	}
+	byID := map[string][]Point{}
+	for rows.Next() {
+		var id string
+		var index int
+		var point Point
+		if errScan := rows.Scan(&id, &index, &point.Requests, &point.Failures, &point.InputTokens, &point.OutputTokens,
+			&point.CacheReadTokens, &point.CacheWriteTokens); errScan != nil {
+			closeRows(rows)
+			return nil, errScan
+		}
+		if index < 0 || index >= count {
+			continue
+		}
+		points := byID[id]
+		if points == nil {
+			points = make([]Point, count)
+			byID[id] = points
+		}
+		points[index] = point
+	}
+	if errRows := closeRowsErr(rows); errRows != nil {
+		return nil, errRows
+	}
+	return sortedSeries(byID), nil
 }
 
 func sortedSeries(byID map[string][]Point) []HistorySeries {
@@ -179,56 +148,4 @@ func sortedSeries(byID map[string][]Point) []HistorySeries {
 		return out[i].ID < out[j].ID
 	})
 	return out
-}
-
-func pointFromRecord(record coreusage.Record) Point {
-	cacheRead := record.Detail.CacheReadTokens
-	if cacheRead == 0 {
-		cacheRead = record.Detail.CachedTokens
-	}
-	point := Point{
-		Requests:         1,
-		InputTokens:      record.Detail.InputTokens,
-		OutputTokens:     record.Detail.OutputTokens,
-		CacheReadTokens:  cacheRead,
-		CacheWriteTokens: record.Detail.CacheCreationTokens,
-	}
-	if record.Failed {
-		point.Failures = 1
-	}
-	return point
-}
-
-func addPoint(buckets map[historyKey]*Point, key historyKey, add Point) {
-	point := buckets[key]
-	if point == nil {
-		point = &Point{}
-		buckets[key] = point
-	}
-	point.Requests += add.Requests
-	point.Failures += add.Failures
-	point.InputTokens += add.InputTokens
-	point.OutputTokens += add.OutputTokens
-	point.CacheReadTokens += add.CacheReadTokens
-	point.CacheWriteTokens += add.CacheWriteTokens
-}
-
-func historyEntries(buckets map[historyKey]*Point) []historyEntry {
-	entries := make([]historyEntry, 0, len(buckets))
-	for key, point := range buckets {
-		entries = append(entries, historyEntry{Kind: key.kind, ID: key.id, Start: key.start, Point: *point})
-	}
-	return entries
-}
-
-func historyBuckets(entries []historyEntry) map[historyKey]*Point {
-	buckets := make(map[historyKey]*Point, len(entries))
-	for _, entry := range entries {
-		if entry.ID == "" || (entry.Kind != kindAccount && entry.Kind != kindMachine) {
-			continue
-		}
-		point := entry.Point
-		buckets[historyKey{kind: entry.Kind, id: entry.ID, start: entry.Start}] = &point
-	}
-	return buckets
 }
