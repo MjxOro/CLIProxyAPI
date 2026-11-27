@@ -51,10 +51,9 @@ type QuotaState struct {
 
 // statusPayload is the part of agy's status line JSON that carries quota.
 type statusPayload struct {
-	AgentState string                 `json:"agent_state"`
-	Quota      map[string]QuotaBucket `json:"quota"`
-	PlanTier   string                 `json:"plan_tier"`
-	Email      string                 `json:"email"`
+	Quota    map[string]QuotaBucket `json:"quota"`
+	PlanTier string                 `json:"plan_tier"`
+	Email    string                 `json:"email"`
 }
 
 // quotaCache holds readings; one reading runs at a time.
@@ -100,7 +99,16 @@ func (s *Service) forgetQuota() {
 func (s *Service) readQuota(done chan struct{}) {
 	ctx, cancel := context.WithTimeout(context.Background(), quotaReadTimeout)
 	defer cancel()
-	quota, errRead := readAgyQuota(ctx, s.cfg)
+	var quota *Quota
+	// `agy models` fails fast when signed out; an interactive agy would sit on its sign-in menu.
+	signedIn, _, errRead := s.signedIn(ctx)
+	switch {
+	case errRead != nil:
+	case !signedIn:
+		errRead = errors.New("agy is not signed in: sign in from the hub's Subscriptions page")
+	default:
+		quota, errRead = readAgyQuota(ctx, s.cfg)
+	}
 	c := &s.quotas
 	c.mu.Lock()
 	if errRead != nil {
@@ -176,9 +184,6 @@ func readAgyQuota(ctx context.Context, cfg Config) (*Quota, error) {
 		var payload statusPayload
 		if errDecode := json.Unmarshal(data, &payload); errDecode != nil {
 			continue
-		}
-		if payload.AgentState == "authenticating" {
-			return nil, errors.New("agy is not signed in: sign in from the hub's Subscriptions page")
 		}
 		if len(payload.Quota) == 0 {
 			continue
