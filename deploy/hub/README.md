@@ -70,18 +70,42 @@ with hourly and daily charts per account and machine, Subscriptions, Agents, API
 
 - **Add a subscription / Sign in again**: provider sign-in. For browser flows, approve, then
   paste the `http://localhost:...` address the browser fails to open.
-- **Gemini (API key)**: paste a key from Google AI Studio (aistudio.google.com/apikey, on a
-  project with billing on). Google forbids Antigravity and Gemini CLI sign-ins in proxies and
-  suspends accounts for it, so the hub offers no Gemini sign-in; a Gemini subscription works
-  only in Google's own apps.
-- **Agents on this box → Antigravity CLI (agy) → Sign in**: signs the host's own `agy` in.
-  The host helper starts `agy`'s sign-in, the page shows Google's link, and the code Google
-  shows after you approve is typed back into `agy`, which keeps the login itself; the hub
-  never sees the tokens. Then run `agy` on this box from tern or herdr. Needs `agy` in
-  `~/.local/bin`, Go and util-linux `script` on the host, and lingering
-  (`loginctl enable-linger`) so the user service runs without a login session.
+- **Gemini (API key)**: optional, pay per token. Paste a key from Google AI Studio
+  (aistudio.google.com/apikey, on a project with billing on).
+- **Agents on this box → Antigravity CLI (agy) → Sign in**: signs the host's own `agy` in
+  with your Google account. The host helper starts `agy`'s sign-in, the page shows Google's
+  link, and the code Google shows after you approve is typed back into `agy`, which keeps the
+  login itself; the hub never sees the tokens. Needs `agy` in `~/.local/bin`, Go and
+  util-linux `script` on the host, and lingering (`loginctl enable-linger`).
 - **Create an API key** for each machine, server or agent, and copy the setup it shows.
   Revoke keys you no longer use.
+
+### Antigravity models through the hub
+
+Once `agy` is signed in, the hub serves its models as `agy/<model>` to every client key, in
+any API format (Anthropic Messages, OpenAI chat, ...): for example `agy/gemini-4-hydrogen-high`.
+Each request is one `agy` turn on this box, run by the host helper with every `agy` tool denied
+(no commands, files, web or MCP), so `agy` only answers; client tools are not available to it.
+Follow-ups that resend the history continue the same `agy` conversation. Add the provider to
+the hub config (list the ids `agy models` prints):
+
+```yaml
+api-keys:
+  openai-compatibility:
+    - name: agy
+      prefix: agy
+      base-url: http://127.0.0.1:8317/agent-bridge/v1   # loopback-only route to the helper
+      request-retry: 0
+      keys:
+        - api-key: "local-agy-bridge"                    # not checked; the route is loopback-only
+          proxy-url: "direct"
+      models:
+        - name: "gemini-4-hydrogen-high"
+          alias: "gemini-4-hydrogen-high"
+```
+
+This drives a consumer Google login from other tools, which Google's Antigravity FAQ calls
+unsupported; it is your call and your account's risk.
 
 Logs: `docker logs -f cliproxy-hub`, `docker logs -f cliproxy-hub-auth` and
 `journalctl --user -u cliproxy-agent-login -f`.
