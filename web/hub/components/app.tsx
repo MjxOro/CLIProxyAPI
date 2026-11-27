@@ -11,6 +11,7 @@ import { relative } from "@/lib/format";
 import { FlowPanel, FlowProvider } from "./flow";
 import { LoginCard } from "./login-card";
 import { Button, ErrorNote, Skeleton, cx } from "./ui";
+import { UpdateBanner } from "./update-banner";
 import { AgentsView } from "./views/agents";
 import { KeysView } from "./views/keys";
 import { OverviewView } from "./views/overview";
@@ -160,6 +161,7 @@ function Dashboard() {
   if (gate) {
     return (
       <main className="mx-auto max-w-md p-4 pt-16">
+        <UpdateBanner className="mb-4" />
         <LoginCard message={gate.message} />
       </main>
     );
@@ -171,6 +173,7 @@ function Dashboard() {
       <div className="min-w-0 flex-1">
         <Header />
         <main className="mx-auto max-w-6xl px-4 pb-28 pt-5 md:px-6 md:pb-10">
+          <UpdateBanner className="mb-4" />
           {hub.error ? (
             <div className="mb-4">
               <ErrorNote>Could not reach the hub: {errorMessage(hub.error)}</ErrorNote>
