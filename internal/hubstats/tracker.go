@@ -63,6 +63,10 @@ type Tracker struct {
 	clients  map[string]*Client
 	rejected map[string]*RejectedClient
 	accounts map[string]*TokenUsage
+	// hourly and daily hold usage history per account and machine (see history.go).
+	hourly   map[historyKey]*Point
+	daily    map[historyKey]*Point
+	prunedAt time.Time
 	// changes counts table updates so persistence can skip writes when nothing changed.
 	changes uint64
 	now     func() time.Time
@@ -74,6 +78,8 @@ func NewTracker() *Tracker {
 		clients:  make(map[string]*Client),
 		rejected: make(map[string]*RejectedClient),
 		accounts: make(map[string]*TokenUsage),
+		hourly:   make(map[historyKey]*Point),
+		daily:    make(map[historyKey]*Point),
 		now:      time.Now,
 	}
 }
@@ -146,6 +152,7 @@ func (t *Tracker) HandleUsage(_ context.Context, record coreusage.Record) {
 		}
 		addUsage(usage, record, at)
 	}
+	t.recordHistoryLocked(record, at)
 }
 
 // Snapshot copies the tables, most recently seen first.

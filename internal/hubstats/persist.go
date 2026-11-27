@@ -58,7 +58,15 @@ func (t *Tracker) PersistTo(path string, interval time.Duration) (stop func()) {
 	}
 }
 
-// Load replaces the tracker tables with the snapshot saved at path. A missing file is
+// fileState is the saved form: the activity tables plus the usage history buckets.
+// Files written before history existed load with empty history.
+type fileState struct {
+	Snapshot
+	Hourly []historyEntry `json:"hourly,omitempty"`
+	Daily  []historyEntry `json:"daily,omitempty"`
+}
+
+// Load replaces the tracker tables with the state saved at path. A missing file is
 // not an error.
 func (t *Tracker) Load(path string) error {
 	data, errRead := os.ReadFile(path)
@@ -68,10 +76,11 @@ func (t *Tracker) Load(path string) error {
 	if errRead != nil {
 		return errRead
 	}
-	var snapshot Snapshot
-	if errDecode := json.Unmarshal(data, &snapshot); errDecode != nil {
+	var state fileState
+	if errDecode := json.Unmarshal(data, &state); errDecode != nil {
 		return errDecode
 	}
+	snapshot := state.Snapshot
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.clients = make(map[string]*Client, len(snapshot.Clients))
@@ -93,12 +102,20 @@ func (t *Tracker) Load(path string) error {
 		usage := usage
 		t.accounts[id] = &usage
 	}
+	t.hourly = historyBuckets(state.Hourly)
+	t.daily = historyBuckets(state.Daily)
+	t.pruneHistoryLocked(t.now().UTC().Truncate(time.Hour))
 	return nil
 }
 
 // Save writes the current tables to path atomically, readable only by the owner.
 func (t *Tracker) Save(path string) error {
-	data, errEncode := json.Marshal(t.Snapshot())
+	state := fileState{Snapshot: t.Snapshot()}
+	t.mu.Lock()
+	state.Hourly = historyEntries(t.hourly)
+	state.Daily = historyEntries(t.daily)
+	t.mu.Unlock()
+	data, errEncode := json.Marshal(state)
 	if errEncode != nil {
 		return fmt.Errorf("encode stats: %w", errEncode)
 	}
