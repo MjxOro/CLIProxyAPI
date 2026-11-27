@@ -1,15 +1,52 @@
 "use client";
 
-import { LogIn } from "lucide-react";
-import type { Account } from "@/lib/api/hub";
+import { LogIn, Trash2 } from "lucide-react";
+import { useState, type FormEvent } from "react";
+import * as Result from "effect/Result";
+import { errorMessage, run } from "@/lib/api/client";
+import { addGeminiKey, removeGeminiKey } from "@/lib/api/gemini";
+import type { Account, GeminiKey } from "@/lib/api/hub";
 import { useNow } from "@/lib/hooks/useResource";
-import { useHubData } from "@/lib/hub-context";
+import { useHub, useHubData } from "@/lib/hub-context";
 import { accountTitle, healthOf, needsSignIn, PROVIDER_LOGIN, PROVIDERS } from "@/lib/domain";
 import { local, relative } from "@/lib/format";
 import { useFlow } from "../flow";
-import { QuotaWindowView } from "../quota";
+import { QuotaAsOf, QuotaWindowView } from "../quota";
 import { UsageStats } from "../usage-stats";
-import { Button, Card, Empty, PageHeading, Pill, SectionTitle, toneText } from "../ui";
+import { Button, Card, Empty, ErrorNote, Input, PageHeading, Pill, SectionTitle, toneText } from "../ui";
+
+function GeminiRow({ entry, onError }: { readonly entry: GeminiKey; readonly onError: (message: string) => void }) {
+  const { hub } = useHub();
+  const [busy, setBusy] = useState(false);
+  const remove = async () => {
+    if (!window.confirm(`Remove Gemini key ${entry.hint}? Gemini requests stop using it immediately.`)) return;
+    setBusy(true);
+    const result = await run(removeGeminiKey(entry.id));
+    setBusy(false);
+    if (Result.isSuccess(result)) {
+      onError("");
+      hub.refresh();
+    } else onError(`Remove failed: ${errorMessage(result.failure)}`);
+  };
+  return (
+    <Card>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="break-all font-semibold">{entry.hint}</div>
+          <div className="break-all text-xs text-muted">API key · {entry.base_url || "Google AI Studio"}</div>
+        </div>
+        <Pill tone="info">Pay per token</Pill>
+      </div>
+      <p className="mt-2 text-sm text-muted">No limits: billed per token.</p>
+      <div className="mt-3">
+        <Button variant="danger" busy={busy} onClick={() => void remove()}>
+          <Trash2 aria-hidden className="size-4" />
+          Remove
+        </Button>
+      </div>
+    </Card>
+  );
+}
 
 function AccountCard({ account, now }: { readonly account: Account; readonly now: number }) {
   const { start } = useFlow();
@@ -43,6 +80,7 @@ function AccountCard({ account, now }: { readonly account: Account; readonly now
       ) : ["claude", "codex"].includes(account.provider) ? (
         <p className="mt-2 text-sm text-muted">Limits appear after this account serves a request.</p>
       ) : null}
+      {windows.length > 0 ? <div className="mt-2"><QuotaAsOf account={account} now={now} /></div> : null}
       <div className="mt-3">
         <UsageStats usage={account.token_usage} extra={extra} />
       </div>
@@ -65,8 +103,26 @@ function AccountCard({ account, now }: { readonly account: Account; readonly now
 
 export function SubscriptionsView() {
   const hub = useHubData();
+  const { hub: resource } = useHub();
   const { start } = useFlow();
   const now = useNow(15_000);
+  const [adding, setAdding] = useState(false);
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const add = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    const result = await run(addGeminiKey(key.trim()));
+    setBusy(false);
+    if (Result.isSuccess(result)) {
+      setKey("");
+      setError("");
+      setAdding(false);
+      resource.refresh();
+    } else setError(`Could not add the Gemini key: ${errorMessage(result.failure)}`);
+  };
 
   const byProvider = new Map<string, Account[]>();
   for (const account of hub.accounts) {
@@ -87,10 +143,35 @@ export function SubscriptionsView() {
               {p.label}
             </Button>
           ))}
+          <Button variant={adding ? "primary" : "secondary"} aria-expanded={adding} onClick={() => setAdding(!adding)}>
+            Gemini (API key)
+          </Button>
         </div>
+        {adding ? (
+          <form onSubmit={(e) => void add(e)} className="mt-4 border-t border-line pt-4">
+            <p className="text-sm text-muted">
+              Google does not allow Antigravity or Gemini CLI sign-ins in a proxy, so Gemini uses an API key from{" "}
+              <a className="underline" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">
+                Google AI Studio
+              </a>
+              , billed per token. Use a project with billing on: Google may train on free-tier prompts. A Gemini subscription only works in Google&apos;s own apps.
+            </p>
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+              <Input id="gemini-key" label="Gemini API key" type="password" placeholder="Gemini API key" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={key} onChange={(e) => setKey(e.target.value)} />
+              <Button type="submit" variant="primary" busy={busy}>
+                Add
+              </Button>
+            </div>
+          </form>
+        ) : null}
+        {error ? (
+          <div className="mt-2">
+            <ErrorNote>{error}</ErrorNote>
+          </div>
+        ) : null}
       </Card>
 
-      {hub.accounts.length === 0 ? (
+      {hub.accounts.length + hub.geminiKeys.length === 0 ? (
         <div className="mt-4">
           <Empty title="No subscriptions yet">Add one above.</Empty>
         </div>
@@ -107,6 +188,18 @@ export function SubscriptionsView() {
           </div>
         </section>
       ))}
+      {hub.geminiKeys.length > 0 ? (
+        <section>
+          <SectionTitle>
+            gemini · {hub.geminiKeys.length} {hub.geminiKeys.length === 1 ? "key" : "keys"}
+          </SectionTitle>
+          <div className="grid gap-3 xl:grid-cols-2">
+            {hub.geminiKeys.map((entry) => (
+              <GeminiRow key={entry.id} entry={entry} onError={setError} />
+            ))}
+          </div>
+        </section>
+      ) : null}
     </>
   );
 }

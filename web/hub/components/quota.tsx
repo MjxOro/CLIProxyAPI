@@ -1,8 +1,9 @@
 "use client";
 
-import type { Account, QuotaWindow } from "@/lib/api/hub";
+import type { Account, GeminiKey, QuotaWindow } from "@/lib/api/hub";
 import { accountTitle, healthOf, splitWindows, toneOfUsage, windowLabel } from "@/lib/domain";
-import { local, relative } from "@/lib/format";
+import { isSet, local, relative } from "@/lib/format";
+import { UsageLine } from "./usage-stats";
 import { Meter, Pill } from "./ui";
 
 export function QuotaWindowView({ win, now }: { readonly win: QuotaWindow; readonly now: number }) {
@@ -30,11 +31,32 @@ export function QuotaWindowView({ win, now }: { readonly win: QuotaWindow; reado
   );
 }
 
+/** "as of 12m ago (saved before restart)" under the bars. */
+export function QuotaAsOf({ account, now }: { readonly account: Account; readonly now: number }) {
+  if (!isSet(account.quota_observed_at)) return null;
+  return (
+    <p className="text-xs text-muted" title={local(account.quota_observed_at)}>
+      as of {relative(account.quota_observed_at, now)}
+      {account.quota_saved ? " (saved before restart)" : ""}
+    </p>
+  );
+}
+
+const GRID = "md:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)]";
+
 /** Every account's short (5-hour) and long (weekly) window side by side. */
-export function QuotaMatrix({ accounts, now }: { readonly accounts: ReadonlyArray<Account>; readonly now: number }) {
+export function QuotaMatrix({
+  accounts,
+  geminiKeys,
+  now,
+}: {
+  readonly accounts: ReadonlyArray<Account>;
+  readonly geminiKeys: ReadonlyArray<GeminiKey>;
+  readonly now: number;
+}) {
   return (
     <div className="overflow-hidden rounded-xl border border-line bg-surface">
-      <div className="hidden grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-4 border-b border-line bg-surface-2 px-4 py-2 text-xs font-semibold uppercase tracking-wider text-muted md:grid">
+      <div className={`hidden gap-4 border-b border-line bg-surface-2 px-4 py-2 text-xs font-semibold uppercase tracking-wider text-muted md:grid ${GRID}`}>
         <span>Account</span>
         <span>5-hour window</span>
         <span>Weekly window</span>
@@ -45,32 +67,51 @@ export function QuotaMatrix({ accounts, now }: { readonly accounts: ReadonlyArra
           const health = healthOf(account.health);
           const none = !short && !long && other.length === 0;
           return (
-            <li key={account.id} className="grid gap-3 px-4 py-3 md:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)] md:items-center md:gap-4">
-              <div className="flex min-w-0 items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="break-words font-semibold">{accountTitle(account)}</div>
-                  <div className="text-xs text-muted">{account.provider}</div>
-                </div>
-                <Pill tone={health.tone}>{health.label}</Pill>
-              </div>
-              {none ? (
-                <p className="text-sm text-muted md:col-span-2">
-                  {["claude", "codex"].includes(account.provider) ? "Limits appear after this account serves a request." : "No limit data for this provider."}
-                </p>
-              ) : (
-                <>
-                  <div>{short ? <QuotaWindowView win={short} now={now} /> : <span className="text-sm text-muted">–</span>}</div>
-                  <div className="grid gap-3">
-                    {long ? <QuotaWindowView win={long} now={now} /> : <span className="text-sm text-muted">–</span>}
-                    {other.map((w) => (
-                      <QuotaWindowView key={w.name} win={w} now={now} />
-                    ))}
+            <li key={account.id} className="px-4 py-3">
+              <div className={`grid gap-3 md:items-center md:gap-4 ${GRID}`}>
+                <div className="flex min-w-0 items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="break-words font-semibold">{accountTitle(account)}</div>
+                    <div className="text-xs text-muted">{account.provider}</div>
                   </div>
-                </>
+                  <Pill tone={health.tone}>{health.label}</Pill>
+                </div>
+                {none ? (
+                  <p className="text-sm text-muted md:col-span-2">No limit data yet: appears after its next request</p>
+                ) : (
+                  <>
+                    <div>{short ? <QuotaWindowView win={short} now={now} /> : <span className="text-sm text-muted">–</span>}</div>
+                    <div className="grid gap-3">
+                      {long ? <QuotaWindowView win={long} now={now} /> : <span className="text-sm text-muted">–</span>}
+                      {other.map((w) => (
+                        <QuotaWindowView key={w.name} win={w} now={now} />
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+              {none ? null : (
+                <div className="mt-1 md:pl-[calc(34%+1rem)]">
+                  <QuotaAsOf account={account} now={now} />
+                </div>
               )}
+              <div className="mt-2 text-xs text-muted">
+                <UsageLine usage={account.token_usage} now={now} />
+              </div>
             </li>
           );
         })}
+        {geminiKeys.map((key) => (
+          <li key={key.id} className="px-4 py-3">
+            <div className={`grid gap-1 md:items-center md:gap-4 ${GRID}`}>
+              <div className="min-w-0">
+                <div className="break-all font-semibold">{key.hint}</div>
+                <div className="text-xs text-muted">gemini · API key</div>
+              </div>
+              <p className="text-sm text-muted md:col-span-2">Pay per token: no limits</p>
+            </div>
+          </li>
+        ))}
       </ul>
     </div>
   );

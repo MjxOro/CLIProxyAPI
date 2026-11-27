@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { Activity, Bot, CreditCard, Gauge, KeyRound, LogOut, Moon, RefreshCw, ShieldAlert, Sparkles, Sun, type LucideIcon } from "lucide-react";
+import { Activity, Bot, CreditCard, Gauge, KeyRound, LogOut, Moon, RefreshCw, ShieldAlert, Sun, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { errorMessage } from "@/lib/api/client";
 import { useNow } from "@/lib/hooks/useResource";
@@ -12,7 +12,6 @@ import { FlowPanel, FlowProvider } from "./flow";
 import { LoginCard } from "./login-card";
 import { Button, ErrorNote, Skeleton, cx } from "./ui";
 import { AgentsView } from "./views/agents";
-import { GeminiView } from "./views/gemini";
 import { KeysView } from "./views/keys";
 import { OverviewView } from "./views/overview";
 import { RejectedView } from "./views/rejected";
@@ -35,7 +34,6 @@ const NAV: ReadonlyArray<NavItem> = [
   { route: "overview", label: "Overview", short: "Overview", icon: Gauge },
   { route: "usage", label: "Usage", short: "Usage", icon: Activity },
   { route: "subscriptions", label: "Subscriptions", short: "Accounts", icon: CreditCard },
-  { route: "gemini", label: "Gemini keys", short: "Gemini", icon: Sparkles },
   { route: "agents", label: "Agents", short: "Agents", icon: Bot },
   { route: "keys", label: "API keys", short: "Keys", icon: KeyRound },
   { route: "rejected", label: "Rejected clients", short: "Rejected", icon: ShieldAlert },
@@ -142,8 +140,6 @@ function View({ route }: { readonly route: Route }): ReactNode {
       return <UsageView />;
     case "subscriptions":
       return <SubscriptionsView />;
-    case "gemini":
-      return <GeminiView />;
     case "agents":
       return <AgentsView />;
     case "keys":

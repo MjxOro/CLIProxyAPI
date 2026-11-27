@@ -37,6 +37,8 @@ export const AccountSchema = Schema.Struct({
   next_retry_after: opt(Schema.String),
   access_token_expires_at: opt(Schema.String),
   quota_windows: list(QuotaWindowSchema),
+  quota_observed_at: opt(Schema.String),
+  quota_saved: opt(Schema.Boolean),
   token_usage: opt(UsageSchema),
 });
 export type Account = Schema.Schema.Type<typeof AccountSchema>;
