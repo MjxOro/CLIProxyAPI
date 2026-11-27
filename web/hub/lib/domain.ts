@@ -37,6 +37,7 @@ export const needsSignIn = (account: Account): boolean => account.health === "si
 export const WINDOW_NAMES: Readonly<Record<string, string>> = { "5h": "5-hour", "7d": "Weekly", primary: "Primary", secondary: "Secondary" };
 
 export function windowLabel(win: QuotaWindow): string {
+  if (win.label) return win.label;
   return (WINDOW_NAMES[win.name] ?? win.name) + (win.weekly && win.name !== "7d" ? " (weekly)" : "");
 }
 
@@ -52,8 +53,12 @@ export const toneOfUsage = (used: number | null, exhausted: boolean): Tone | "no
 /** Splits an account's windows into the short (5h) and long (weekly) columns used by the quota matrix. */
 export function splitWindows(account: Account): { short: QuotaWindow | undefined; long: QuotaWindow | undefined; other: QuotaWindow[] } {
   const windows = account.quota_windows ?? [];
-  const short = windows.find((w) => w.name === "5h") ?? windows.find((w) => w.name === "primary" && !w.weekly);
-  const long = windows.find((w) => w.name === "7d") ?? windows.find((w) => w.weekly || w.name === "secondary");
+  // agy reports gemini-5h / gemini-weekly; its third-party (3p-*) buckets go under "other".
+  const short = windows.find((w) => w.name === "5h") ?? windows.find((w) => w.name === "gemini-5h") ?? windows.find((w) => w.name === "primary" && !w.weekly);
+  const long =
+    windows.find((w) => w.name === "7d") ??
+    windows.find((w) => w.name === "gemini-weekly") ??
+    windows.find((w) => (w.weekly || w.name === "secondary") && !w.name.startsWith("3p-"));
   const other = windows.filter((w) => w !== short && w !== long);
   return { short, long, other };
 }

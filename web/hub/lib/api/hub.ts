@@ -19,6 +19,7 @@ export const QuotaWindowSchema = Schema.Struct({
   exhausted: opt(Schema.Boolean),
   resets_at: opt(Schema.String),
   weekly: opt(Schema.Boolean),
+  label: opt(Schema.String),
 });
 export type QuotaWindow = Schema.Schema.Type<typeof QuotaWindowSchema>;
 
@@ -39,6 +40,7 @@ export const AccountSchema = Schema.Struct({
   quota_windows: list(QuotaWindowSchema),
   quota_observed_at: opt(Schema.String),
   quota_saved: opt(Schema.Boolean),
+  quota_error: opt(Schema.String),
   token_usage: opt(UsageSchema),
 });
 export type Account = Schema.Schema.Type<typeof AccountSchema>;
