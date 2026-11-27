@@ -39,3 +39,9 @@ bin
 .bmad
 _bmad
 _bmad-output
+
+# Hub dashboard: dependencies and build output are produced inside the image
+web/hub/node_modules
+web/hub/.next
+web/hub/out
+internal/api/hubweb/dist

@@ -1,3 +1,19 @@
+# Hub dashboard (web/hub): a Next.js static export the Go binary embeds. Next runs on
+# Node; bun installs and runs the scripts.
+FROM node:24-bookworm-slim AS web
+
+COPY --from=oven/bun:1.4 /usr/local/bin/bun /usr/local/bin/bun
+
+WORKDIR /app/web/hub
+
+COPY web/hub/package.json web/hub/bun.lock ./
+
+RUN bun install --frozen-lockfile
+
+COPY web/hub/ ./
+
+RUN bun run build
+
 FROM golang:1.26-bookworm AS builder
 
 WORKDIR /app
@@ -9,6 +25,8 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+
+COPY --from=web /app/internal/api/hubweb/dist ./internal/api/hubweb/dist
 
 ARG VERSION=dev
 ARG COMMIT=none

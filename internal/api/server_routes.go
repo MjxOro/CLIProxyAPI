@@ -55,7 +55,9 @@ func (s *Server) setupRoutes() {
 	s.engine.HEAD("/healthz", healthzHandler)
 
 	s.engine.GET("/management.html", s.serveManagementControlPanel)
-	s.engine.GET("/hub.html", s.serveHubPage)
+	s.engine.GET("/hub.html", s.redirectToHub)
+	s.engine.GET("/hub", s.redirectToHub)
+	s.engine.GET("/hub/*filepath", s.serveHubPage)
 	openaiHandlers := openai.NewOpenAIAPIHandler(s.handlers)
 	geminiHandlers := gemini.NewGeminiAPIHandler(s.handlers)
 	claudeCodeHandlers := claude.NewClaudeCodeAPIHandler(s.handlers)
