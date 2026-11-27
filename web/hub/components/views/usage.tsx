@@ -270,7 +270,7 @@ export function UsageView() {
     if (group === "accounts") for (const a of hub.accounts) names.set(a.id, accountTitle(a));
     else for (const m of hub.machines) names.set(m.id, m.key);
     // Unknown ids (removed accounts or keys) show as the raw id.
-    return data[group].map((series, i) => ({ key: `s${i}`, name: names.get(series.id) ?? series.id, color: colorOf(i), series }));
+    return data[group].map((series, i) => ({ key: `s${i}`, name: names.get(series.id) ?? (series.id.startsWith("openai-compatibility:agy:") ? "Google (agy)" : series.id), color: colorOf(i), series }));
   }, [history.data, group, hub.accounts, hub.machines]);
 
   const data = history.data;

@@ -11,9 +11,10 @@ import { useHub, useHubData } from "@/lib/hub-context";
 import { accountTitle, healthOf, needsSignIn, PROVIDER_LOGIN, PROVIDERS } from "@/lib/domain";
 import { local, relative } from "@/lib/format";
 import { useFlow } from "../flow";
+import { AgyCard } from "../agy";
 import { QuotaAsOf, QuotaWindowView } from "../quota";
 import { UsageStats } from "../usage-stats";
-import { Button, Card, Empty, ErrorNote, Input, PageHeading, Pill, SectionTitle, toneText } from "../ui";
+import { Button, Card, ErrorNote, Input, PageHeading, Pill, SectionTitle, toneText } from "../ui";
 
 function GeminiRow({ entry, onError }: { readonly entry: GeminiKey; readonly onError: (message: string) => void }) {
   const { hub } = useHub();
@@ -107,6 +108,7 @@ export function SubscriptionsView() {
   const { start } = useFlow();
   const now = useNow(15_000);
   const [adding, setAdding] = useState(false);
+  const [agySignal, setAgySignal] = useState(0);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -126,6 +128,7 @@ export function SubscriptionsView() {
 
   const byProvider = new Map<string, Account[]>();
   for (const account of hub.accounts) {
+    if (account.provider === "agy") continue; // shown in the google · agy group
     const list = byProvider.get(account.provider);
     if (list) list.push(account);
     else byProvider.set(account.provider, [account]);
@@ -143,10 +146,21 @@ export function SubscriptionsView() {
               {p.label}
             </Button>
           ))}
+          <Button
+            onClick={() => {
+              setAgySignal((n) => n + 1);
+              window.location.hash = "subscriptions";
+            }}
+          >
+            Google (Antigravity)
+          </Button>
           <Button variant={adding ? "primary" : "secondary"} aria-expanded={adding} onClick={() => setAdding(!adding)}>
-            Gemini (API key)
+            Gemini API key (pay per token)
           </Button>
         </div>
+        <p className="mt-2 text-xs text-muted">
+          Uses a paid AI Studio key (works with your plan&apos;s monthly API credits). Your Google plan itself signs in above via agy.
+        </p>
         {adding ? (
           <form onSubmit={(e) => void add(e)} className="mt-4 border-t border-line pt-4">
             <p className="text-sm text-muted">
@@ -171,11 +185,10 @@ export function SubscriptionsView() {
         ) : null}
       </Card>
 
-      {hub.accounts.length + hub.geminiKeys.length === 0 ? (
-        <div className="mt-4">
-          <Empty title="No subscriptions yet">Add one above.</Empty>
-        </div>
-      ) : null}
+      <section>
+        <SectionTitle>google · agy</SectionTitle>
+        <AgyCard title="Google (agy)" subtitle="Runs on the hub box; the hub serves its models as agy/…" signal={agySignal} silentRefresh />
+      </section>
       {[...byProvider].map(([provider, list]) => (
         <section key={provider}>
           <SectionTitle>

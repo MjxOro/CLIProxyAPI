@@ -41,6 +41,7 @@ export function windowLabel(win: QuotaWindow): string {
 }
 
 export function accountTitle(account: Pick<Account, "id" | "name" | "provider" | "email" | "label" | "account">): string {
+  if (account.provider === "agy") return account.label && account.label !== "agy" ? account.label : "Google (agy)";
   const label = account.label && account.label !== account.provider ? account.label : "";
   return account.email || label || account.account || String(account.name || account.id).replace(/\.json$/, "");
 }

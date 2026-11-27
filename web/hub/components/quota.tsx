@@ -77,7 +77,7 @@ export function QuotaMatrix({
                   <Pill tone={health.tone}>{health.label}</Pill>
                 </div>
                 {none ? (
-                  <p className="text-sm text-muted md:col-span-2">No limit data yet: appears after its next request</p>
+                  <p className="text-sm text-muted md:col-span-2">{account.provider === "agy" ? "Google plan: limits not reported by agy" : "No limit data yet: appears after its next request"}</p>
                 ) : (
                   <>
                     <div>{short ? <QuotaWindowView win={short} now={now} /> : <span className="text-sm text-muted">–</span>}</div>
