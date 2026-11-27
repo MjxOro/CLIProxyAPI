@@ -96,11 +96,15 @@ func TestActivityAndQuotaSurviveRestart(t *testing.T) {
 		Model: "claude-opus-5-5", Detail: coreusage.Detail{InputTokens: 120, OutputTokens: 30}})
 	first.SaveQuota("claude-a.json", SavedQuota{Provider: "claude", ObservedAt: observed, State: []byte(`{"signals":{"x":"1"}}`)})
 	first.SaveQuota("claude-a.json", SavedQuota{Provider: "claude", ObservedAt: observed.Add(-time.Hour), State: []byte(`{"old":true}`)})
-	first.Close() // saves what is still buffered
-
-	if info, errStat := os.Stat(path); errStat != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("database file = %v, %v", info, errStat)
+	first.Snapshot() // flushes, so SQLite has written its -wal and -shm files
+	// The database and its -wal/-shm files hold request history: owner-only.
+	for _, file := range []string{path, path + "-wal", path + "-shm"} {
+		info, errStat := os.Stat(file)
+		if errStat != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s = %v, %v; want an owner-only file", file, info, errStat)
+		}
 	}
+	first.Close() // saves what is still buffered
 	second := openTracker(t, path)
 	snapshot := second.Snapshot()
 	if len(snapshot.Clients) != 1 || snapshot.Clients[0].Usage.InputTokens != 120 || snapshot.Accounts["claude-a.json"].OutputTokens != 30 {

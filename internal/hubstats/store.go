@@ -83,6 +83,18 @@ func (t *Tracker) Open(path, legacyJSON string) error {
 	if t.open() {
 		return errors.New("the hub stats database is already open")
 	}
+	if path != ":memory:" {
+		// SQLite gives the -wal and -shm files the database file's mode, so create it
+		// owner-only first; existing files are tightened too.
+		restrictFiles(path, path+"-wal", path+"-shm")
+		file, errCreate := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+		if errCreate != nil {
+			return fmt.Errorf("create %s: %w", path, errCreate)
+		}
+		if errClose := file.Close(); errClose != nil {
+			log.Debugf("hub stats: close %s: %v", path, errClose)
+		}
+	}
 	db, errOpen := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)")
 	if errOpen != nil {
 		return fmt.Errorf("open %s: %w", path, errOpen)
@@ -92,11 +104,6 @@ func (t *Tracker) Open(path, legacyJSON string) error {
 	if _, errSchema := db.Exec(schema); errSchema != nil {
 		closeDB(db)
 		return fmt.Errorf("create tables in %s: %w", path, errSchema)
-	}
-	if path != ":memory:" {
-		if errChmod := os.Chmod(path, 0o600); errChmod != nil {
-			log.Warnf("hub stats: restrict %s: %v", path, errChmod)
-		}
 	}
 	if legacyJSON != "" {
 		if errImport := importLegacy(db, legacyJSON); errImport != nil {
@@ -578,6 +585,15 @@ func fromMillis(ms int64) time.Time {
 		return time.Time{}
 	}
 	return time.UnixMilli(ms).UTC()
+}
+
+// restrictFiles makes existing files owner-only; missing ones are skipped.
+func restrictFiles(paths ...string) {
+	for _, path := range paths {
+		if errChmod := os.Chmod(path, 0o600); errChmod != nil && !errors.Is(errChmod, fs.ErrNotExist) {
+			log.Warnf("hub stats: restrict %s: %v", path, errChmod)
+		}
+	}
 }
 
 func closeDB(db *sql.DB) {
