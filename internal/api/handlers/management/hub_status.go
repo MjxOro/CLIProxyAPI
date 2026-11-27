@@ -40,6 +40,25 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 
 	accounts := make([]gin.H, 0)
 	for _, auth := range h.authManager.List() {
+		if hubIsAgyAuth(auth) {
+			// The host's agy, served through the "agy" openai-compatibility provider: one
+			// subscription row for the Google account agy is signed in with.
+			health := hubHealthOK
+			if auth.Disabled || auth.Status == coreauth.StatusDisabled {
+				health = hubHealthDisabled
+			}
+			accounts = append(accounts, gin.H{
+				"id":            auth.ID,
+				"name":          agyProvider,
+				"provider":      agyProvider,
+				"label":         "Google (agy)",
+				"health":        health,
+				"can_refresh":   false,
+				"quota_windows": []coreauth.QuotaWindow{},
+				"token_usage":   activity.Accounts[auth.ID],
+			})
+			continue
+		}
 		if !isAuthFileListable(auth) {
 			continue
 		}
@@ -143,4 +162,9 @@ func hubHasRefreshToken(auth *coreauth.Auth) bool {
 		}
 	}
 	return false
+}
+
+// hubIsAgyAuth reports whether auth is the credential of the agy openai-compatibility provider.
+func hubIsAgyAuth(auth *coreauth.Auth) bool {
+	return auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "openai-compatible-"+agyProvider)
 }
