@@ -169,26 +169,42 @@ func readAgyQuota(ctx context.Context, cfg Config) (*Quota, error) {
 
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+	// agy reports quota a moment before the plan tier; give the plan a few seconds more.
+	var found *Quota
+	var planDeadline time.Time
 	for {
 		select {
 		case <-ctx.Done():
+			if found != nil {
+				return found, nil
+			}
 			return nil, errors.New("agy did not report its quota in time")
 		case <-exited:
+			if found != nil {
+				return found, nil
+			}
 			return nil, errors.New("agy exited before reporting its quota")
 		case <-ticker.C:
+		}
+		if found != nil && time.Now().After(planDeadline) {
+			return found, nil
 		}
 		data, errRead := os.ReadFile(payloadPath)
 		if errRead != nil {
 			continue
 		}
 		var payload statusPayload
-		if errDecode := json.Unmarshal(data, &payload); errDecode != nil {
+		if errDecode := json.Unmarshal(data, &payload); errDecode != nil || len(payload.Quota) == 0 {
 			continue
 		}
-		if len(payload.Quota) == 0 {
-			continue
+		reading := &Quota{Buckets: payload.Quota, PlanTier: payload.PlanTier, Email: payload.Email, ReadAt: time.Now().UTC()}
+		if reading.PlanTier != "" {
+			return reading, nil
 		}
-		return &Quota{Buckets: payload.Quota, PlanTier: payload.PlanTier, Email: payload.Email, ReadAt: time.Now().UTC()}, nil
+		if found == nil {
+			planDeadline = time.Now().Add(4 * time.Second)
+		}
+		found = reading
 	}
 }
 
