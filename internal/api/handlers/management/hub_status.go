@@ -1,6 +1,7 @@
 package management
 
 import (
+	"encoding/json"
 	"net/http"
 	"sort"
 	"strings"
@@ -25,6 +26,8 @@ const (
 
 // GetHubStatus returns one dashboard view: every credential with its health, parsed
 // subscription windows and token usage, plus the client keys (machines) using the proxy.
+// An account that has not served a request since the hub restarted shows the windows it
+// last reported (quota_saved), so a restart does not blank the limits.
 func (h *Handler) GetHubStatus(c *gin.Context) {
 	if h == nil || h.authManager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth manager is not available"})
@@ -32,6 +35,7 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	}
 	now := time.Now().UTC()
 	activity := hubstats.Default().Snapshot()
+	savedQuotas := hubstats.Default().Quotas()
 	quota := authFileQuotaContext{v8: true}
 
 	accounts := make([]gin.H, 0)
@@ -43,12 +47,25 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 		if entry == nil {
 			continue
 		}
-		windows := coreauth.ObservedQuotaWindows(auth.Provider, auth.Quota, now)
+		quotaState, saved := auth.Quota, false
+		if quotaState.ObservedAt.IsZero() {
+			if stored, ok := savedQuotas[auth.ID]; ok {
+				var restored coreauth.QuotaState
+				if errDecode := json.Unmarshal(stored.State, &restored); errDecode == nil {
+					quotaState, saved = restored, true
+				}
+			}
+		}
+		windows := coreauth.ObservedQuotaWindows(auth.Provider, quotaState, now)
 		health, detail := hubCredentialHealth(auth, windows, now)
 		entry["health"] = health
 		entry["health_detail"] = detail
 		entry["can_refresh"] = hubHasRefreshToken(auth)
 		entry["quota_windows"] = windows
+		entry["quota_saved"] = saved
+		if !quotaState.ObservedAt.IsZero() {
+			entry["quota_observed_at"] = quotaState.ObservedAt
+		}
 		entry["token_usage"] = activity.Accounts[auth.ID]
 		accounts = append(accounts, entry)
 	}
