@@ -11,7 +11,7 @@ This fork adds four things on top of upstream CLIProxyAPI for this setup:
 | `routing.strategy: soonest-reset` | Spends the account whose weekly window resets first. Quota left in a window when it resets is lost, so the account that resets tomorrow is burned before the one that resets in four days. An account with a used-up 5h or weekly window drops to the back until it resets. |
 | `-claude-setup-token` | Stores a long-lived (about one year) inference token from `claude setup-token`. It has no refresh token, so nothing rotates and nothing has to be re-authorized until it expires. |
 | `-claude-import <dir>` | Imports an existing Claude Code login from a config directory (`~/.claude`, or any `CLAUDE_CONFIG_DIR`), including the macOS keychain. |
-| `/hub.html` dashboard | Phone-friendly status page: each account's health (OK, limited, expiring, needs sign-in), 5h and weekly usage with reset times, token and cache usage, and which machines use the hub. |
+| `/hub/` dashboard | Phone-friendly dashboard: each account's health (OK, limited, expiring, needs sign-in), 5h and weekly limits side by side with reset times, token and cache usage over time per account and machine, and which machines use the hub. `/hub.html` redirects there. |
 
 Upstream already provides the rest: automatic token refresh while the service runs, failover
 to the next account on a 429, and cooldown of a used-up account until the reset its rate-limit
@@ -191,7 +191,7 @@ without quota headers (Kimi, ...) rotate round-robin within their own pool.
 
 ## 4. Monitor from your phone
 
-Open `https://<hub>.<tailnet>.ts.net:8317/hub.html` and enter the management key (tick
+Open `https://<hub>.<tailnet>.ts.net:8317/hub/` and enter the management key (tick
 **Remember on this device** to stay signed in; the key is stored in browser storage, not
 encrypted). The page refreshes every 30 seconds and shows:
 
