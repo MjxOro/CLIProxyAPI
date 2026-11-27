@@ -77,6 +77,17 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	})
 }
 
+// GetHubHistory returns usage over time per account and machine for the dashboard charts.
+// Query: range=24h|7d (hourly buckets) or 30d|90d (UTC daily buckets); default 7d.
+func (h *Handler) GetHubHistory(c *gin.Context) {
+	history, errHistory := hubstats.Default().History(c.DefaultQuery("range", "7d"), time.Now())
+	if errHistory != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errHistory.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, history)
+}
+
 // hubCredentialHealth classifies a credential for the dashboard.
 func hubCredentialHealth(auth *coreauth.Auth, windows []coreauth.QuotaWindow, now time.Time) (string, string) {
 	if auth.Disabled || auth.Status == coreauth.StatusDisabled {
