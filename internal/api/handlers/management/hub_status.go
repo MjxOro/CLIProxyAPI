@@ -42,21 +42,47 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	for _, auth := range h.authManager.List() {
 		if hubIsAgyAuth(auth) {
 			// The host's agy, served through the "agy" openai-compatibility provider: one
-			// subscription row for the Google account agy is signed in with.
-			health := hubHealthOK
+			// subscription row for the Google account agy is signed in with, with the quota agy
+			// last reported (read by the host helper at most every few minutes).
+			agyQuota := h.fetchAgyQuota(c.Request.Context())
+			health, detail := hubHealthOK, ""
+			if agyQuota.PlanTier != "" {
+				detail = "Plan: " + agyQuota.PlanTier
+			}
+			for _, window := range agyQuota.Windows {
+				if window.Exhausted {
+					health, detail = hubHealthLimited, window.Label+" limit reached"
+					break
+				}
+			}
 			if auth.Disabled || auth.Status == coreauth.StatusDisabled {
 				health = hubHealthDisabled
 			}
-			accounts = append(accounts, gin.H{
+			windows := agyQuota.Windows
+			if windows == nil {
+				windows = []agyQuotaWindow{}
+			}
+			entry := gin.H{
 				"id":            auth.ID,
 				"name":          agyProvider,
 				"provider":      agyProvider,
 				"label":         "Google (agy)",
 				"health":        health,
+				"health_detail": detail,
 				"can_refresh":   false,
-				"quota_windows": []coreauth.QuotaWindow{},
+				"quota_windows": windows,
 				"token_usage":   activity.Accounts[auth.ID],
-			})
+			}
+			if agyQuota.Email != "" {
+				entry["email"] = agyQuota.Email
+			}
+			if !agyQuota.ReadAt.IsZero() {
+				entry["quota_observed_at"] = agyQuota.ReadAt
+			}
+			if agyQuota.Error != "" {
+				entry["quota_error"] = agyQuota.Error
+			}
+			accounts = append(accounts, entry)
 			continue
 		}
 		if !isAuthFileListable(auth) {
