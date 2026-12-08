@@ -4,7 +4,7 @@ import { ExternalLink } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as Result from "effect/Result";
 import { errorMessage, run } from "@/lib/api/client";
-import { cancelSession, pollStatus, startAuth, submitCallback, type AuthUrl } from "@/lib/api/oauth";
+import { cancelSession, pollStatus, startAuth, submitCallback, submitCode, type AuthUrl } from "@/lib/api/oauth";
 import { providerLabel } from "@/lib/domain";
 import { useHub } from "@/lib/hub-context";
 import { Button, Card, CopyButton, ErrorNote, Input, LinkButton, toneText } from "./ui";
@@ -117,10 +117,12 @@ function Flow({ target, close }: { readonly target: Target; readonly close: () =
   };
 
   const submit = async () => {
-    const url = redirect.trim();
-    if (!url) return;
+    const value = redirect.trim();
+    if (!value || !started) return;
     setSubmitting(true);
-    const result = await run(submitCallback(url));
+    // A pasted address carries the state and code; a bare code (Google's page for agy) gets
+    // this sign-in's state.
+    const result = await run(value.includes("://") ? submitCallback(value) : submitCode(started.state, value));
     setSubmitting(false);
     setStatus(
       Result.isSuccess(result)
@@ -164,7 +166,7 @@ function Flow({ target, close }: { readonly target: Target; readonly close: () =
             <>
               <p>
                 {target.provider === "agy"
-                  ? "2. After approving, Google shows a page with an authorization code. Copy the full address of that page from the address bar and paste it here."
+                  ? "2. After approving, Google shows an authorization code. Copy it and paste it here."
                   : "2. After approving, the browser tries to open a localhost address and fails. That is expected: copy the full address from the address bar and paste it here."}
               </p>
               <form
@@ -175,11 +177,11 @@ function Flow({ target, close }: { readonly target: Target; readonly close: () =
                 }}
               >
                 <Input
-                  label="Callback URL"
-                  type="url"
+                  label={target.provider === "agy" ? "Authorization code" : "Callback URL"}
+                  type={target.provider === "agy" ? "text" : "url"}
                   value={redirect}
                   onChange={(e) => setRedirect(e.target.value)}
-                  placeholder={target.provider === "agy" ? "https://antigravity.google/oauth-callback?code=…" : "http://localhost:…/callback?code=…"}
+                  placeholder={target.provider === "agy" ? "4/0A…" : "http://localhost:…/callback?code=…"}
                   autoComplete="off"
                   autoCapitalize="none"
                   spellCheck={false}

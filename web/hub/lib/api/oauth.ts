@@ -26,6 +26,9 @@ export const startAuth = (provider: string, name?: string) => {
 export const submitCallback = (redirectUrl: string) =>
   request("POST", "/oauth/callback", Schema.Unknown, { redirect_url: redirectUrl });
 
+/** Finishes a sign-in whose provider shows a code instead of redirecting (Google for agy). */
+export const submitCode = (state: string, code: string) => request("POST", "/oauth/callback", Schema.Unknown, { state, code });
+
 export const pollStatus = (state: string) => request("GET", `/oauth/status?state=${encodeURIComponent(state)}`, StatusSchema);
 
 export const cancelSession = (state: string) => request("DELETE", `/oauth/session?state=${encodeURIComponent(state)}`, Schema.Unknown);
