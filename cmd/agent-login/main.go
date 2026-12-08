@@ -3,9 +3,8 @@
 // data directory (mounted in the container as /data):
 //
 //   - /agy, /agy/login, /agy/code: sign the host's Antigravity CLI (agy) in from the
-//     dashboard (forwarded from /v8/management/agents/*).
-//   - /v1/models, /v1/chat/completions: an OpenAI-compatible API answered by agy with all
-//     tools denied (forwarded from the hub's loopback-only /agent-bridge/v1/*).
+//     dashboard (forwarded from /v8/management/agents/*); agy keeps the login itself.
+//   - /agy/quota: the quota agy last reported, shown as limit bars on the dashboard.
 //
 // Usage:
 //
@@ -27,7 +26,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/agentbridge"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/agentlogin"
 	log "github.com/sirupsen/logrus"
 )
@@ -41,7 +39,6 @@ func main() {
 	socket := flag.String("socket", filepath.Join(home, ".cli-proxy-api", "agent-login.sock"), "unix socket the hub reaches this helper on")
 	agy := flag.String("agy", filepath.Join(home, ".local", "bin", "agy"), "Antigravity CLI binary")
 	script := flag.String("script", "script", "util-linux script(1), which gives agy a terminal")
-	workspace := flag.String("agy-workspace", filepath.Join(home, ".local", "state", "cliproxy-agent-login", "agy-workspace"), "empty directory agy answers bridge requests in")
 	flag.Parse()
 
 	scriptPath, errScript := exec.LookPath(*script)
@@ -53,13 +50,7 @@ func main() {
 	defer stop()
 	service := agentlogin.New(agentlogin.Config{Agy: *agy, Script: scriptPath})
 	defer service.Close()
-	bridge, errBridge := agentbridge.New(agentbridge.Config{Agy: *agy, Workspace: *workspace})
-	if errBridge != nil {
-		log.Errorf("agent login: %v", errBridge)
-		os.Exit(1)
-	}
 	mux := http.NewServeMux()
-	mux.Handle("/v1/", bridge.Handler())
 	mux.Handle("/", service.Handler())
 	if errServe := serve(ctx, *socket, mux); errServe != nil {
 		log.Errorf("agent login: %v", errServe)
