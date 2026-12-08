@@ -76,25 +76,33 @@ use its sections (Overview with every account's 5-hour and weekly limits side by
 with hourly and daily charts per account and machine, Subscriptions, Agents, API keys):
 
 - **Add a subscription / Sign in again**: provider sign-in. For browser flows, approve, then
-  paste the `http://localhost:...` address the browser fails to open.
+  paste the `http://localhost:...` address the browser fails to open. For **Google Antigravity
+  (Gemini)**, paste the authorization code Google shows instead.
 - **Gemini (API key)**: optional, pay per token. Paste a key from Google AI Studio
   (aistudio.google.com/apikey, on a project with billing on).
-- **Agents on this box → Antigravity CLI (agy) → Sign in**: signs the host's own `agy` in
-  with your Google account. The host helper starts `agy`'s sign-in, the page shows Google's
-  link, and the code Google shows after you approve is typed back into `agy`, which keeps the
-  login itself; the hub never sees the tokens, and the sign-in does not make the hub serve
-  `agy` models. Needs `agy` in `~/.local/bin`, Go and
-  util-linux `script` on the host, and lingering (`loginctl enable-linger`).
+- **Agents on this box → Antigravity CLI (agy) → Sign in**: signs in the host's own `agy` (the
+  one terminals and agents on this box run), not the hub's Gemini models. Needs `agy` in
+  `~/.local/bin`, Go and util-linux `script` on the host, and lingering (`loginctl enable-linger`).
 - **Create an API key** for each machine, server or agent, and copy the setup it shows.
   Revoke keys you no longer use.
 
-### Antigravity (agy)
+### Google AI plan models through agy
 
-The hub does not serve `agy` models. Google's Antigravity terms (§6, December 1 2026) forbid
-using the harness as a raw model proxy for an external agent loop or inference backend.
-Agents use `agy` directly on each machine, where it keeps its own sign-in: `agy -p` runs it
-headless as a subagent, and `agy acp` lets an ACP client drive it. The dashboard sign-in above
-and the limit bars only cover the `agy` installed on the hub box.
+The hub serves the Google AI plan's models (`agy/gemini-4-hydrogen`, `agy/gemini-4-neon`,
+`agy/gemini-4-carbon`, `agy/claude-opus-5-5`, ...) through the
+[cliproxy-antigravity](https://github.com/adeebahmad01/cliproxy-antigravity) plugin, which runs
+the unmodified `agy` CLI headless and hands it the client's tools: agy decides, the client's
+harness runs the tool calls. agy keeps its own login in `HUB_DATA_DIR/agy-accounts`; sign it in
+from **Subscriptions → Google Antigravity (Gemini)**.
+
+- Plugin: `HUB_DATA_DIR/plugins/cliproxy-antigravity.so` (a release from its GitHub page,
+  checked against the release's `checksums.txt`), configured under `plugins:` in the hub config.
+- agy: the host's `HUB_AGY_DIR` (normally `~/.local/bin`) is mounted read-only at `/opt/agy`,
+  so the daily `agy update` on the host reaches the container.
+- One model per family: the plugin also lists every model once per effort
+  (`agy/gemini-4-neon-high`) plus two built-in placeholders; `oauth.excluded-models.agy` hides
+  those. The base model carries agy's efforts as its reasoning levels, and the client's reasoning
+  level becomes `agy --effort`.
 
 Logs: `docker logs -f cliproxy-hub`, `docker logs -f cliproxy-hub-auth`,
 `journalctl --user -u cliproxy-agent-login -f` and `journalctl --user -u 'cliproxy-agent-update@*'`.
