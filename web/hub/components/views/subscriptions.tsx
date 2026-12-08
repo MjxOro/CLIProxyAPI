@@ -1,11 +1,11 @@
 "use client";
 
-import { LogIn, Trash2 } from "lucide-react";
+import { LogIn, RotateCcw, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import * as Result from "effect/Result";
 import { errorMessage, run } from "@/lib/api/client";
 import { addGeminiKey, removeGeminiKey } from "@/lib/api/gemini";
-import type { Account, GeminiKey } from "@/lib/api/hub";
+import { resetCooldown, type Account, type GeminiKey } from "@/lib/api/hub";
 import { useNow } from "@/lib/hooks/useResource";
 import { useHub, useHubData } from "@/lib/hub-context";
 import { accountTitle, healthOf, needsSignIn, PROVIDER_LOGIN, PROVIDERS } from "@/lib/domain";
@@ -51,14 +51,30 @@ function GeminiRow({ entry, onError }: { readonly entry: GeminiKey; readonly onE
 
 function AccountCard({ account, now }: { readonly account: Account; readonly now: number }) {
   const { start } = useFlow();
+  const { hub } = useHub();
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState("");
   const health = healthOf(account.health);
   const windows = account.quota_windows ?? [];
   const loginProvider = PROVIDER_LOGIN[account.provider];
   const urgent = needsSignIn(account);
+  const cooling = Boolean(account.next_retry_after) || account.health === "limited";
   const extra: Array<readonly [string, string]> = [];
   if (account.access_token_expires_at) extra.push(["Token expires", `${relative(account.access_token_expires_at, now)} · ${local(account.access_token_expires_at)}`]);
   extra.push(["Auto-refresh", account.can_refresh ? (account.last_refresh ? `last ${relative(account.last_refresh, now)}` : "on") : "off (fixed token)"]);
   if (account.next_retry_after) extra.push(["Cooling until", `${relative(account.next_retry_after, now)} · ${local(account.next_retry_after)}`]);
+
+  // After the account's usage was reset upstream (claude.ai, ChatGPT), the hub would otherwise keep
+  // skipping it until its recorded retry time.
+  const reset = async () => {
+    if (!account.auth_index) return;
+    setResetting(true);
+    setResetError("");
+    const result = await run(resetCooldown(account.auth_index));
+    setResetting(false);
+    if (Result.isFailure(result)) setResetError(errorMessage(result.failure));
+    else hub.refresh();
+  };
 
   return (
     <Card alert={account.health === "sign_in"}>
@@ -82,17 +98,22 @@ function AccountCard({ account, now }: { readonly account: Account; readonly now
         <p className="mt-2 text-sm text-muted">Limits appear after this account serves a request.</p>
       ) : null}
       {windows.length > 0 ? <div className="mt-2"><QuotaAsOf account={account} now={now} /></div> : null}
-      <div className="mt-3">
-        <UsageStats usage={account.token_usage} extra={extra} />
-      </div>
-      {loginProvider && account.can_refresh !== false ? (
-        <div className="mt-3">
+      <div className="mt-3 flex flex-wrap gap-2">
+        {loginProvider && account.can_refresh !== false ? (
           <Button variant={urgent ? "primary" : "secondary"} onClick={() => start(loginProvider, account.name ?? account.id, accountTitle(account))}>
             <LogIn aria-hidden className="size-4" />
             Sign in again
           </Button>
-        </div>
-      ) : urgent ? (
+        ) : null}
+        {cooling && account.auth_index ? (
+          <Button variant="secondary" busy={resetting} onClick={() => void reset()} title="Use after the account's usage was reset: the hub stops waiting for its retry time">
+            <RotateCcw aria-hidden className="size-4" />
+            Usage was reset
+          </Button>
+        ) : null}
+      </div>
+      {resetError ? <ErrorNote>{resetError}</ErrorNote> : null}
+      {!(loginProvider && account.can_refresh !== false) && urgent ? (
         <p className="mt-3 text-sm text-muted">
           Fixed token: replace it with a new one (for Claude, <code className="font-mono">claude setup-token</code> and{" "}
           <code className="font-mono">-claude-setup-token</code> on the hub), or remove it and add the subscription above.

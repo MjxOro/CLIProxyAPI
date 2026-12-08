@@ -25,6 +25,7 @@ export type QuotaWindow = Schema.Schema.Type<typeof QuotaWindowSchema>;
 
 export const AccountSchema = Schema.Struct({
   id: Schema.String,
+  auth_index: opt(Schema.String),
   name: opt(Schema.String),
   provider: Schema.String,
   health: Schema.String,
@@ -98,3 +99,7 @@ export const fetchHub = request("GET", "/observability/hub", HubSchema).pipe(
     }),
   ),
 );
+
+/** Clears a credential's cooldown and quota-exceeded state, e.g. after its usage was reset upstream. */
+export const resetCooldown = (authIndex: string) =>
+  request("POST", "/routing/cooldown/reset", Schema.Struct({ status: Schema.String }), { auth_index: authIndex });
