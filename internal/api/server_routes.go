@@ -58,6 +58,7 @@ func (s *Server) setupRoutes() {
 	s.engine.GET("/hub.html", s.redirectToHub)
 	s.engine.GET("/hub", s.redirectToHub)
 	s.engine.GET("/hub/*filepath", s.serveHubPage)
+	s.engine.Any("/agent-bridge/v1/*path", s.serveAgentBridge)
 	openaiHandlers := openai.NewOpenAIAPIHandler(s.handlers)
 	geminiHandlers := gemini.NewGeminiAPIHandler(s.handlers)
 	claudeCodeHandlers := claude.NewClaudeCodeAPIHandler(s.handlers)

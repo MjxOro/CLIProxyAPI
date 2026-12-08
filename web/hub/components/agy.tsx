@@ -1,10 +1,11 @@
 "use client";
 
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import * as Result from "effect/Result";
-import { cancelAgyLogin, fetchAgy, fetchAgyLogin, startAgyLogin, submitAgyCode, type AgyLogin } from "@/lib/api/agy";
+import { cancelAgyLogin, fetchAgy, fetchAgyLogin, fetchAgyModels, refreshAgyModels, startAgyLogin, submitAgyCode, type AgyLogin } from "@/lib/api/agy";
 import { errorMessage, run } from "@/lib/api/client";
+import { isNotFound } from "@/lib/api/errors";
 import { useResource } from "@/lib/hooks/useResource";
 import { Button, Card, CopyButton, ErrorNote, Input, LinkButton, Pill, Skeleton } from "./ui";
 
@@ -95,22 +96,44 @@ export function AgyLoginPanel({ initial, onDone }: { readonly initial: AgyLogin;
   );
 }
 
+
 interface AgyCardProps {
   readonly title: string;
   readonly subtitle: string;
   /** Incrementing this starts the sign-in (used by the Add-a-subscription button). */
   readonly signal?: number;
+  /** Refresh the model list once when the card loads and agy is signed in. */
+  readonly silentRefresh?: boolean;
 }
 
-/** agy status and sign-in flow. Shared by Subscriptions and Agents. */
-export function AgyCard({ title, subtitle, signal = 0 }: AgyCardProps) {
+/** agy status, sign-in flow and served-model list. Shared by Subscriptions and Agents. */
+export function AgyCard({ title, subtitle, signal = 0, silentRefresh = false }: AgyCardProps) {
   // Slow on the hub side (runs `agy models`): loaded once per visit, refreshed by hand, never polled.
   const agy = useResource(() => fetchAgy, []);
+  const models = useResource(() => fetchAgyModels, []);
   const [login, setLogin] = useState<AgyLogin | undefined>(undefined);
   const [startError, setStartError] = useState("");
   const [starting, setStarting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [modelError, setModelError] = useState("");
+  const [notice, setNotice] = useState("");
+  const silentDone = useRef(false);
   const status = agy.data;
+  const refreshModels = models.refresh;
   const refreshStatus = agy.refresh;
+
+  const syncModels = async (): Promise<number | undefined> => {
+    setRefreshing(true);
+    const result = await run(refreshAgyModels);
+    setRefreshing(false);
+    if (!Result.isSuccess(result)) {
+      setModelError(`Could not refresh models: ${errorMessage(result.failure)}`);
+      return undefined;
+    }
+    setModelError("");
+    refreshModels();
+    return result.success.models.length;
+  };
 
   // Resume a login already in progress on the hub.
   const resumed = status?.login;
@@ -119,9 +142,17 @@ export function AgyCard({ title, subtitle, signal = 0 }: AgyCardProps) {
   }, [resumed]);
 
   const signedIn = status?.signed_in === true;
+  useEffect(() => {
+    if (!silentRefresh || !signedIn || silentDone.current) return;
+    silentDone.current = true;
+    void run(refreshAgyModels).then((result) => {
+      if (Result.isSuccess(result)) refreshModels();
+    });
+  }, [silentRefresh, signedIn, refreshModels]);
 
   const start = async () => {
     setStarting(true);
+    setNotice("");
     const result = await run(startAgyLogin);
     setStarting(false);
     if (!Result.isSuccess(result)) return setStartError(`Could not start the agy sign-in: ${errorMessage(result.failure)}`);
@@ -138,9 +169,12 @@ export function AgyCard({ title, subtitle, signal = 0 }: AgyCardProps) {
     if (signal > 0) void startRef.current();
   }, [signal]);
 
-  const done = () => {
+  const done = async (signedInNow: boolean) => {
     setLogin(undefined);
     refreshStatus();
+    if (!signedInNow) return;
+    const count = await syncModels();
+    setNotice(count === undefined ? "Signed in." : `Signed in. ${count} ${count === 1 ? "model is" : "models are"} now available.`);
   };
 
   let pill: { label: string; tone: "ok" | "warn" | "bad" } = { label: "Not signed in", tone: "warn" };
@@ -149,6 +183,8 @@ export function AgyCard({ title, subtitle, signal = 0 }: AgyCardProps) {
   else if (status?.signed_in) pill = { label: "Signed in", tone: "ok" };
 
   const detail = agy.error ? errorMessage(agy.error) : (status && !status.signed_in && status.detail) || "";
+  const list = models.data?.models ?? [];
+  const modelsMissing = isNotFound(models.error);
 
   if (!status && !agy.error) return <Skeleton className="h-28" />;
 
@@ -162,9 +198,40 @@ export function AgyCard({ title, subtitle, signal = 0 }: AgyCardProps) {
         <Pill tone={pill.tone}>{pill.label}</Pill>
       </div>
       {detail ? <p className="mt-2 text-sm text-muted">{detail}</p> : null}
+      {notice ? (
+        <p role="status" className="mt-2 text-sm text-ok">
+          {notice}
+        </p>
+      ) : null}
       {startError ? (
         <div className="mt-2">
           <ErrorNote>{startError}</ErrorNote>
+        </div>
+      ) : null}
+
+      {!modelsMissing ? (
+        <div className="mt-3 text-sm">
+          <p>
+            <span className="font-semibold tabular-nums">{list.length}</span> {list.length === 1 ? "model" : "models"} served as agy/…
+          </p>
+          {list.length > 0 ? (
+            <details className="mt-1">
+              <summary className="flex min-h-11 items-center font-medium">Show model ids</summary>
+              <ul className="grid gap-1 pb-1">
+                {list.map((m) => (
+                  <li key={m.id} className="break-all font-mono text-xs">
+                    {m.id}
+                    {m.name ? <span className="font-sans text-muted"> · {m.name}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </div>
+      ) : null}
+      {modelError ? (
+        <div className="mt-2">
+          <ErrorNote>{modelError}</ErrorNote>
         </div>
       ) : null}
 
@@ -175,12 +242,18 @@ export function AgyCard({ title, subtitle, signal = 0 }: AgyCardProps) {
               {signedIn ? "Sign in again" : "Sign in"}
             </Button>
           ) : null}
+          {signedIn && !modelsMissing ? (
+            <Button busy={refreshing} onClick={() => void syncModels()}>
+              {refreshing ? null : <RefreshCw aria-hidden className="size-4" />}
+              Refresh models
+            </Button>
+          ) : null}
           <Button busy={agy.loading} onClick={agy.refresh}>
             Check status
           </Button>
         </div>
       ) : (
-        <AgyLoginPanel initial={login} onDone={done} />
+        <AgyLoginPanel initial={login} onDone={(ok) => void done(ok)} />
       )}
     </Card>
   );

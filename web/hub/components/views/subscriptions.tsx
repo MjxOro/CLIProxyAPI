@@ -187,7 +187,7 @@ export function SubscriptionsView() {
 
       <section>
         <SectionTitle>google · agy</SectionTitle>
-        <AgyCard title="Google (agy)" subtitle="Runs on the hub box. Google's own program signs in and keeps the login; the hub only shows its limits." signal={agySignal} />
+        <AgyCard title="Google (agy)" subtitle="Runs on the hub box; the hub serves its models as agy/…" signal={agySignal} silentRefresh />
       </section>
       {[...byProvider].map(([provider, list]) => (
         <section key={provider}>

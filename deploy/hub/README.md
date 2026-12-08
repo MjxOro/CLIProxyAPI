@@ -82,19 +82,42 @@ with hourly and daily charts per account and machine, Subscriptions, Agents, API
 - **Agents on this box → Antigravity CLI (agy) → Sign in**: signs the host's own `agy` in
   with your Google account. The host helper starts `agy`'s sign-in, the page shows Google's
   link, and the code Google shows after you approve is typed back into `agy`, which keeps the
-  login itself; the hub never sees the tokens, and the sign-in does not make the hub serve
-  `agy` models. Needs `agy` in `~/.local/bin`, Go and
+  login itself; the hub never sees the tokens. Needs `agy` in `~/.local/bin`, Go and
   util-linux `script` on the host, and lingering (`loginctl enable-linger`).
 - **Create an API key** for each machine, server or agent, and copy the setup it shows.
   Revoke keys you no longer use.
 
-### Antigravity (agy)
+### Gemini through agy
 
-The hub does not serve `agy` models. Google's Antigravity terms (§6, December 1 2026) forbid
-using the harness as a raw model proxy for an external agent loop or inference backend.
-Agents use `agy` directly on each machine, where it keeps its own sign-in: `agy -p` runs it
-headless as a subagent, and `agy acp` lets an ACP client drive it. The dashboard sign-in above
-and the limit bars only cover the `agy` installed on the hub box.
+Once `agy` is signed in, the hub serves its Gemini models to every client key, in any API
+format (Anthropic Messages, OpenAI chat, ...): one entry per model (`gemini-4-hydrogen`,
+`gemini-4-neon`, `gemini-4-carbon`). The client's reasoning level (OpenAI `reasoning_effort`,
+Anthropic thinking or effort, OMP's thinking level) becomes `agy --effort`, clamped to the
+efforts agy offers for that model. Each request is one turn of the real `agy` binary on this
+box, run by the host helper with every `agy` tool denied (no commands, files, web or MCP), so
+`agy` only answers; agy keeps its own login and no token leaves it. Follow-ups that resend the
+history continue the same `agy` conversation. agy's Claude models are not served: their names
+would collide with the hub's own Claude models.
+
+**Subscriptions → Google (Antigravity)** signs agy in and writes the provider into the hub
+config; **Refresh models** syncs it again after a plan change. The written block:
+
+```yaml
+api-keys:
+  openai-compatibility:
+    - name: agy
+      base-url: http://127.0.0.1:8317/agent-bridge/v1   # loopback-only route to the helper
+      request-retry: 0
+      keys:
+        - api-key: "local-agy-bridge"                    # not checked; the route is loopback-only
+          proxy-url: "direct"
+      models:
+        - name: gemini-4-hydrogen
+          alias: gemini-4-hydrogen
+          display-name: Gemini 4 Hydrogen
+          thinking:
+            levels: [low, medium, high, xhigh]
+```
 
 Logs: `docker logs -f cliproxy-hub`, `docker logs -f cliproxy-hub-auth`,
 `journalctl --user -u cliproxy-agent-login -f` and `journalctl --user -u 'cliproxy-agent-update@*'`.
