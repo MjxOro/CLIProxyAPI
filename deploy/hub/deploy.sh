@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the hub image from this checkout and (re)start the stack, plus the host-side agent
-# sign-in helper (a user service, so the dashboard can sign the host's agy in).
+# sign-in helper (a user service, so the dashboard can sign the host's agy in) and daily
+# update timers for the host's claude and agy.
 # Usage: deploy/hub/deploy.sh            # build + restart
 #        deploy/hub/deploy.sh --install  # also install, enable and start the systemd unit
 set -euo pipefail
@@ -31,6 +32,9 @@ if [[ ${1:-} == "--install" ]]; then
 	sudo systemctl start cliproxy-hub.service
 fi
 
+unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$unit_dir"
+
 # The agent sign-in helper runs on the host, outside the container, because it starts the
 # host's agy. It listens on a socket in the hub data dir, which the container mounts.
 if command -v go >/dev/null; then
@@ -38,8 +42,6 @@ if command -v go >/dev/null; then
 	hub_data_dir="${hub_data_dir/#\~/$HOME}"
 	mkdir -p "$HOME/.local/bin"
 	(cd "$repo" && go build -o "$HOME/.local/bin/cliproxy-agent-login" ./cmd/agent-login)
-	unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-	mkdir -p "$unit_dir"
 	unit="$(<"$here/cliproxy-agent-login.service")"
 	printf '%s\n' "${unit//@HUB_DATA_DIR@/$hub_data_dir}" >"$unit_dir/cliproxy-agent-login.service"
 	systemctl --user daemon-reload
@@ -49,5 +51,14 @@ if command -v go >/dev/null; then
 else
 	echo "go not found: skipped the agent sign-in helper (the dashboard cannot sign agy in)" >&2
 fi
+
+# Keep the host's claude and agy current: a daily user timer runs each CLI's own updater
+# (cliproxy-agent-update@<cli>). agy is started per request, so no restart is needed.
+install -m644 "$here/cliproxy-agent-update@.service" "$here/cliproxy-agent-update@.timer" "$unit_dir/"
+systemctl --user daemon-reload
+for cli in claude agy; do
+	systemctl --user enable --now "cliproxy-agent-update@$cli.timer" >/dev/null 2>&1
+	printf 'cliproxy-agent-update@%s.timer\t%s\n' "$cli" "$(systemctl --user is-active "cliproxy-agent-update@$cli.timer")"
+done
 
 docker compose ps --format '{{.Name}}\t{{.Status}}'

@@ -1,0 +1,12 @@
+# Daily update of one host CLI (cliproxy-agent-update@claude.timer, @agy.timer).
+# Persistent catches up on a run missed while the host was off.
+[Unit]
+Description=Daily update of the host's %i CLI
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

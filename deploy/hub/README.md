@@ -30,6 +30,7 @@ carrying it, so after the Google login the dashboard needs nothing else.
 | `deploy.sh` | yes | Build from this checkout and restart; `--install` also installs the systemd unit |
 | `cliproxy-hub.service` | yes | systemd unit: `docker compose up -d --wait --no-build` at boot |
 | `cliproxy-agent-login.service` | yes | systemd user unit for the host-side agent sign-in helper (`cmd/agent-login`); `deploy.sh` installs it |
+| `cliproxy-agent-update@.service`, `cliproxy-agent-update@.timer` | yes | systemd user units: daily `claude update` and `agy update` on the host (`@claude`, `@agy`); `deploy.sh` installs and enables them |
 | `traefik-route.yml` | yes | Template for the Traefik file route |
 | `.env` | no | Hostname, data dir, Google client, cookie and gate secrets (`.env.example`) |
 | `allowed-emails.txt` | no | Google accounts allowed in, one per line (`allowed-emails.example.txt`) |
@@ -61,6 +62,12 @@ git pull && deploy/hub/deploy.sh
 
 Changing only `.env` or `allowed-emails.txt`: `sudo systemctl reload cliproxy-hub`
 (oauth2-proxy also reloads the allowlist on its own).
+
+The host's `claude` and `agy` update themselves once a day through the
+`cliproxy-agent-update@claude.timer` and `cliproxy-agent-update@agy.timer` user timers (each
+runs that CLI's own `update`; a CLI missing from `~/.local/bin` is skipped). Update now with
+`systemctl --user start cliproxy-agent-update@agy.service`; next runs:
+`systemctl --user list-timers 'cliproxy-agent-update@*'`.
 
 ## Day to day
 
@@ -107,5 +114,5 @@ api-keys:
 This drives a consumer Google login from other tools, which Google's Antigravity FAQ calls
 unsupported; it is your call and your account's risk.
 
-Logs: `docker logs -f cliproxy-hub`, `docker logs -f cliproxy-hub-auth` and
-`journalctl --user -u cliproxy-agent-login -f`.
+Logs: `docker logs -f cliproxy-hub`, `docker logs -f cliproxy-hub-auth`,
+`journalctl --user -u cliproxy-agent-login -f` and `journalctl --user -u 'cliproxy-agent-update@*'`.
