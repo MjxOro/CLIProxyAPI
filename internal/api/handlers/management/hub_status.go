@@ -17,7 +17,7 @@ import (
 const hubExpiringSoon = 7 * 24 * time.Hour
 
 // hubAgyProvider is the provider id of the dashboard row for the host's agy sign-in.
-const hubAgyProvider = "agy"
+const hubAgyProvider = "agy-host"
 
 // Hub health values, most urgent first.
 const (

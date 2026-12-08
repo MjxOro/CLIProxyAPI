@@ -78,7 +78,7 @@ export function QuotaMatrix({
                 </div>
                 {none ? (
                   <p className="text-sm text-muted md:col-span-2">
-                    {account.provider === "agy"
+                    {account.provider === "agy-host"
                       ? account.quota_error
                         ? `Limits unavailable: ${account.quota_error}`
                         : "Reading limits from agy on the hub box…"

@@ -5,6 +5,7 @@ export const PROVIDERS = [
   { id: "codex", label: "ChatGPT / Codex" },
   { id: "kimi", label: "Kimi (kimi.com)" },
   { id: "kimi-ai", label: "Kimi (kimi.ai)" },
+  { id: "agy", label: "Google Antigravity (Gemini)" },
 ] as const;
 
 /** Provider id reported by an account -> provider id accepted by /oauth/auth-url. */
@@ -16,6 +17,7 @@ export const PROVIDER_LOGIN: Readonly<Record<string, string>> = {
   "kimi.ai": "kimi-ai",
   antigravity: "antigravity",
   xai: "xai",
+  agy: "agy",
 };
 
 export const providerLabel = (id: string): string => PROVIDERS.find((p) => p.id === id)?.label ?? id;
@@ -42,7 +44,7 @@ export function windowLabel(win: QuotaWindow): string {
 }
 
 export function accountTitle(account: Pick<Account, "id" | "name" | "provider" | "email" | "label" | "account">): string {
-  if (account.provider === "agy") return account.label && account.label !== "agy" ? account.label : "Google (agy)";
+  if (account.provider === "agy-host") return "agy on the hub box (terminal and agy tool)";
   const label = account.label && account.label !== account.provider ? account.label : "";
   return account.email || label || account.account || String(account.name || account.id).replace(/\.json$/, "");
 }

@@ -163,7 +163,9 @@ function Flow({ target, close }: { readonly target: Target; readonly close: () =
           ) : (
             <>
               <p>
-                2. After approving, the browser tries to open a localhost address and fails. That is expected: copy the full address from the address bar and paste it here.
+                {target.provider === "agy"
+                  ? "2. After approving, Google shows a page with an authorization code. Copy the full address of that page from the address bar and paste it here."
+                  : "2. After approving, the browser tries to open a localhost address and fails. That is expected: copy the full address from the address bar and paste it here."}
               </p>
               <form
                 className="flex flex-col gap-2 sm:flex-row"
@@ -177,7 +179,7 @@ function Flow({ target, close }: { readonly target: Target; readonly close: () =
                   type="url"
                   value={redirect}
                   onChange={(e) => setRedirect(e.target.value)}
-                  placeholder="http://localhost:…/callback?code=…"
+                  placeholder={target.provider === "agy" ? "https://antigravity.google/oauth-callback?code=…" : "http://localhost:…/callback?code=…"}
                   autoComplete="off"
                   autoCapitalize="none"
                   spellCheck={false}

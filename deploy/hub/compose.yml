@@ -35,6 +35,10 @@ services:
       MANAGEMENT_GATE_SECRET: ${MANAGEMENT_GATE_SECRET:?set MANAGEMENT_GATE_SECRET in .env}
     volumes:
       - ${HUB_DATA_DIR:?set HUB_DATA_DIR in .env}:/data
+      # The unmodified agy for the cliproxy-antigravity plugin (HUB_DATA_DIR/plugins) at
+      # /opt/agy/agy. The directory is mounted, not the file, so the host's daily `agy update`
+      # (which replaces the file) reaches the container. agy's sign-in lives in /data/agy-accounts.
+      - ${HUB_AGY_DIR:?set HUB_AGY_DIR in .env}:/opt/agy:ro
     ports:
       # Same-host clients (Claude Code on this box) without going through Traefik.
       - "127.0.0.1:8317:8317"

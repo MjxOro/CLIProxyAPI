@@ -149,7 +149,7 @@ export function SubscriptionsView() {
 
   const byProvider = new Map<string, Account[]>();
   for (const account of hub.accounts) {
-    if (account.provider === "agy") continue; // shown in the google · agy group
+    if (account.provider === "agy-host") continue; // shown in the google · agy group
     const list = byProvider.get(account.provider);
     if (list) list.push(account);
     else byProvider.set(account.provider, [account]);
