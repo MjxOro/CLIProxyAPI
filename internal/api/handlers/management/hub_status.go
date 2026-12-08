@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"sort"
@@ -14,6 +15,9 @@ import (
 
 // hubExpiringSoon is how far ahead a credential that cannot refresh itself is flagged.
 const hubExpiringSoon = 7 * 24 * time.Hour
+
+// hubAgyProvider is the provider id of the dashboard row for the host's agy sign-in.
+const hubAgyProvider = "agy"
 
 // Hub health values, most urgent first.
 const (
@@ -40,51 +44,6 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 
 	accounts := make([]gin.H, 0)
 	for _, auth := range h.authManager.List() {
-		if hubIsAgyAuth(auth) {
-			// The host's agy, served through the "agy" openai-compatibility provider: one
-			// subscription row for the Google account agy is signed in with, with the quota agy
-			// last reported (read by the host helper at most every few minutes).
-			agyQuota := h.fetchAgyQuota(c.Request.Context())
-			health, detail := hubHealthOK, ""
-			if agyQuota.PlanTier != "" {
-				detail = "Plan: " + agyQuota.PlanTier
-			}
-			for _, window := range agyQuota.Windows {
-				if window.Exhausted {
-					health, detail = hubHealthLimited, window.Label+" limit reached"
-					break
-				}
-			}
-			if auth.Disabled || auth.Status == coreauth.StatusDisabled {
-				health = hubHealthDisabled
-			}
-			windows := agyQuota.Windows
-			if windows == nil {
-				windows = []agyQuotaWindow{}
-			}
-			entry := gin.H{
-				"id":            auth.ID,
-				"name":          agyProvider,
-				"provider":      agyProvider,
-				"label":         "Google (agy)",
-				"health":        health,
-				"health_detail": detail,
-				"can_refresh":   false,
-				"quota_windows": windows,
-				"token_usage":   activity.Accounts[auth.ID],
-			}
-			if agyQuota.Email != "" {
-				entry["email"] = agyQuota.Email
-			}
-			if !agyQuota.ReadAt.IsZero() {
-				entry["quota_observed_at"] = agyQuota.ReadAt
-			}
-			if agyQuota.Error != "" {
-				entry["quota_error"] = agyQuota.Error
-			}
-			accounts = append(accounts, entry)
-			continue
-		}
 		if !isAuthFileListable(auth) {
 			continue
 		}
@@ -112,6 +71,9 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 			entry["quota_observed_at"] = quotaState.ObservedAt
 		}
 		entry["token_usage"] = activity.Accounts[auth.ID]
+		accounts = append(accounts, entry)
+	}
+	if entry := h.hubAgyAccount(c.Request.Context()); entry != nil {
 		accounts = append(accounts, entry)
 	}
 	sort.SliceStable(accounts, func(i, j int) bool {
@@ -190,7 +152,46 @@ func hubHasRefreshToken(auth *coreauth.Auth) bool {
 	return false
 }
 
-// hubIsAgyAuth reports whether auth is the credential of the agy openai-compatibility provider.
-func hubIsAgyAuth(auth *coreauth.Auth) bool {
-	return auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "openai-compatible-"+agyProvider)
+// hubAgyAccount returns the dashboard row for the Google account the host's agy is signed in
+// with, carrying the quota agy last reported (read by the host helper at most every few
+// minutes). It returns nil when the helper reports no signed-in account.
+func (h *Handler) hubAgyAccount(ctx context.Context) gin.H {
+	agyQuota := h.fetchAgyQuota(ctx)
+	if agyQuota.Email == "" && len(agyQuota.Windows) == 0 {
+		return nil
+	}
+	health, detail := hubHealthOK, ""
+	if agyQuota.PlanTier != "" {
+		detail = "Plan: " + agyQuota.PlanTier
+	}
+	for _, window := range agyQuota.Windows {
+		if window.Exhausted {
+			health, detail = hubHealthLimited, window.Label+" limit reached"
+			break
+		}
+	}
+	windows := agyQuota.Windows
+	if windows == nil {
+		windows = []agyQuotaWindow{}
+	}
+	entry := gin.H{
+		"id":            hubAgyProvider,
+		"name":          hubAgyProvider,
+		"provider":      hubAgyProvider,
+		"label":         "Google (agy)",
+		"health":        health,
+		"health_detail": detail,
+		"can_refresh":   false,
+		"quota_windows": windows,
+	}
+	if agyQuota.Email != "" {
+		entry["email"] = agyQuota.Email
+	}
+	if !agyQuota.ReadAt.IsZero() {
+		entry["quota_observed_at"] = agyQuota.ReadAt
+	}
+	if agyQuota.Error != "" {
+		entry["quota_error"] = agyQuota.Error
+	}
+	return entry
 }
