@@ -11,7 +11,6 @@ import { useHub, useHubData } from "@/lib/hub-context";
 import { accountTitle, healthOf, needsSignIn, PROVIDER_LOGIN, PROVIDERS } from "@/lib/domain";
 import { local, relative } from "@/lib/format";
 import { useFlow } from "../flow";
-import { AgyCard } from "../agy";
 import { QuotaAsOf, QuotaWindowView } from "../quota";
 import { UsageStats } from "../usage-stats";
 import { Button, Card, ErrorNote, Input, PageHeading, Pill, SectionTitle, toneText } from "../ui";
@@ -129,7 +128,6 @@ export function SubscriptionsView() {
   const { start } = useFlow();
   const now = useNow(15_000);
   const [adding, setAdding] = useState(false);
-  const [agySignal, setAgySignal] = useState(0);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -167,29 +165,21 @@ export function SubscriptionsView() {
               {p.label}
             </Button>
           ))}
-          <Button
-            onClick={() => {
-              setAgySignal((n) => n + 1);
-              window.location.hash = "subscriptions";
-            }}
-          >
-            Google (Antigravity)
-          </Button>
           <Button variant={adding ? "primary" : "secondary"} aria-expanded={adding} onClick={() => setAdding(!adding)}>
             Gemini API key (pay per token)
           </Button>
         </div>
         <p className="mt-2 text-xs text-muted">
-          Uses a paid AI Studio key (works with your plan&apos;s monthly API credits). Your Google plan itself signs in above via agy.
+          Google Antigravity signs your Google AI plan in through agy, which keeps the login; its Gemini models then appear for every API key. A Gemini API key is billed per token instead.
         </p>
         {adding ? (
           <form onSubmit={(e) => void add(e)} className="mt-4 border-t border-line pt-4">
             <p className="text-sm text-muted">
-              Google does not allow Antigravity or Gemini CLI sign-ins in a proxy, so Gemini uses an API key from{" "}
+              A Gemini API key from{" "}
               <a className="underline" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">
                 Google AI Studio
               </a>
-              , billed per token. Use a project with billing on: Google may train on free-tier prompts. A Gemini subscription only works in Google&apos;s own apps.
+              , billed per token. Use a project with billing on: Google may train on free-tier prompts.
             </p>
             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
               <Input id="gemini-key" label="Gemini API key" type="password" placeholder="Gemini API key" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={key} onChange={(e) => setKey(e.target.value)} />
@@ -206,10 +196,6 @@ export function SubscriptionsView() {
         ) : null}
       </Card>
 
-      <section>
-        <SectionTitle>google · agy</SectionTitle>
-        <AgyCard title="Google (agy)" subtitle="Runs on the hub box. Google's own program signs in and keeps the login; the hub only shows its limits." signal={agySignal} />
-      </section>
       {[...byProvider].map(([provider, list]) => (
         <section key={provider}>
           <SectionTitle>

@@ -9,7 +9,7 @@ export function AgentsView() {
       <PageHeading title="Agents on this box" />
       <AgyCard
         title="Antigravity CLI (agy)"
-        subtitle="Runs on the hub box. Google's own program signs in and keeps the login; the hub does not serve its models."
+        subtitle="The agy your terminal and agents use on the hub box. The hub's Gemini models sign in separately under Subscriptions → Google Antigravity (Gemini)."
       />
     </>
   );
