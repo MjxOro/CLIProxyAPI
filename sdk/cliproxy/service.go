@@ -93,6 +93,8 @@ type Service struct {
 
 	// hubStatsStop saves the hub dashboard counters and stops their periodic persistence.
 	hubStatsStop func()
+	// agyHostStop stops periodic host agy model discovery.
+	agyHostStop func()
 
 	// authManager handles legacy authentication operations.
 	authManager *sdkAuth.Manager
