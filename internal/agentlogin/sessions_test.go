@@ -208,6 +208,9 @@ func TestAgyMultiTurnStreamingAndPersistence(t *testing.T) {
 	if turn1Resp.Turn.Effort != "high" || !strings.Contains(turn1Resp.Turn.Response, "TURN1:gemini-4-carbon:high:hello world") {
 		t.Fatalf("unexpected turn 1: %+v", turn1Resp.Turn)
 	}
+	if diff := turn1Resp.Turn.CostUSD - 0.0042; diff < -1e-9 || diff > 1e-9 {
+		t.Fatalf("turn 1 cost_usd = %g, want 0.0042", turn1Resp.Turn.CostUSD)
+	}
 
 	// Turn 2: streaming follow-up must pass --conversation conv-1111 and report 80% cache hit.
 	turn2Body := `{"prompt":"follow up","stream":true}`
@@ -247,6 +250,12 @@ func TestAgyMultiTurnStreamingAndPersistence(t *testing.T) {
 	}
 	if complete.Session.Usage.InputTokens != 1240 || complete.Session.Usage.OutputTokens != 22 || complete.Session.Usage.CacheReadTokens != 960 {
 		t.Fatalf("accumulated usage wrong (must not double-count turn 1): %+v", complete.Session.Usage)
+	}
+	if diff := complete.Turn.CostUSD - 0.001392; diff < -1e-9 || diff > 1e-9 {
+		t.Fatalf("turn 2 cost_usd = %g, want 0.001392", complete.Turn.CostUSD)
+	}
+	if diff := complete.Session.CostUSD - 0.005592; diff < -1e-9 || diff > 1e-9 {
+		t.Fatalf("session cost_usd = %g, want 0.005592", complete.Session.CostUSD)
 	}
 
 	// Restart service against same StateDir and confirm persistence.

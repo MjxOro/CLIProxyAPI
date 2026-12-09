@@ -114,6 +114,51 @@ func cacheHitPercent(u Usage) float64 {
 	return (float64(u.CacheReadTokens) / float64(total)) * 100
 }
 
+type modelRates struct {
+	input     float64
+	output    float64
+	cacheRead float64
+}
+
+// agyModelRates holds list API rates in USD per 1M tokens so subscription-backed
+// agy sessions still report equivalent API cost.
+var agyModelRates = map[string]modelRates{
+	"gemini-4-hydrogen":             {input: 1.5, output: 7.5, cacheRead: 0.075},
+	"gemini-4-neon":                 {input: 3, output: 15, cacheRead: 0.15},
+	"gemini-4-carbon":               {input: 4, output: 20, cacheRead: 0.2},
+	"gemini-pro-orchestrator":       {input: 3, output: 15, cacheRead: 0.15},
+	"gemini-pro-orchestrator-argon": {input: 3, output: 15, cacheRead: 0.15},
+	"gemini-pro-orchestrator-neon":  {input: 3, output: 15, cacheRead: 0.15},
+	"claude-opus-5-5":               {input: 4, output: 20, cacheRead: 0.2},
+	"claude-sonnet-5-5":             {input: 2, output: 10, cacheRead: 0.1},
+	"claude-haiku-5-5":              {input: 0.1, output: 0.5, cacheRead: 0.01},
+	"claude-fable-5-2":              {input: 8, output: 40, cacheRead: 0.2},
+}
+
+func normalizeAgyPricingModel(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	m = strings.TrimPrefix(m, "agy/")
+	for _, suffix := range []string{"-low", "-medium", "-high", "-xhigh", "-max"} {
+		if strings.HasSuffix(m, suffix) {
+			m = strings.TrimSuffix(m, suffix)
+			break
+		}
+	}
+	return m
+}
+
+func estimateCostUSD(model string, u Usage) float64 {
+	rates, ok := agyModelRates[normalizeAgyPricingModel(model)]
+	if !ok {
+		return 0
+	}
+	// agy CLI reports input_tokens as uncached input separate from cache_read_tokens,
+	// and output_tokens already includes thinking_tokens.
+	return (float64(u.InputTokens)*rates.input +
+		float64(u.OutputTokens)*rates.output +
+		float64(u.CacheReadTokens)*rates.cacheRead) / 1_000_000
+}
+
 // TurnRecord captures one completed turn inside an agy session.
 type TurnRecord struct {
 	Index           int      `json:"index"`
@@ -129,6 +174,7 @@ type TurnRecord struct {
 	NumTurns        int      `json:"num_turns"`
 	Usage           Usage    `json:"usage"`
 	CacheHitPercent float64  `json:"cache_hit_percent"`
+	CostUSD         float64  `json:"cost_usd"`
 	ChangedFiles    []string `json:"changed_files,omitempty"`
 	StartedAt       string   `json:"started_at"`
 	FinishedAt      string   `json:"finished_at"`
@@ -148,6 +194,7 @@ type SessionSummary struct {
 	TurnsCount      int     `json:"turns_count"`
 	Usage           Usage   `json:"usage"`
 	CacheHitPercent float64 `json:"cache_hit_percent"`
+	CostUSD         float64 `json:"cost_usd"`
 	CreatedAt       string  `json:"created_at"`
 	UpdatedAt       string  `json:"updated_at"`
 }
@@ -216,6 +263,16 @@ func (st *sessionStore) load() {
 		}
 		item.TurnsCount = len(item.Turns)
 		item.CacheHitPercent = cacheHitPercent(item.Usage)
+		var totalCost float64
+		for i := range item.Turns {
+			if item.Turns[i].CostUSD == 0 {
+				item.Turns[i].CostUSD = estimateCostUSD(item.Turns[i].Model, item.Turns[i].Usage)
+			}
+			totalCost += item.Turns[i].CostUSD
+		}
+		if item.CostUSD == 0 && totalCost > 0 {
+			item.CostUSD = totalCost
+		}
 		copyItem := item
 		st.sessions[item.ID] = &agySession{SessionDetail: copyItem}
 	}
@@ -1016,6 +1073,7 @@ func (s *Service) executeTurnHTTP(w http.ResponseWriter, r *http.Request, id str
 			sess.TurnsCount = len(sess.Turns)
 			sess.Usage.add(turn.Usage)
 			sess.CacheHitPercent = cacheHitPercent(sess.Usage)
+			sess.CostUSD += turn.CostUSD
 			sess.UpdatedAt = turn.FinishedAt
 			s.sessions.saveLocked()
 		}
@@ -1256,6 +1314,7 @@ func (s *Service) runAgyTurn(
 	}
 
 	turn.CacheHitPercent = cacheHitPercent(turn.Usage)
+	turn.CostUSD = estimateCostUSD(turn.Model, turn.Usage)
 	diffCtx, diffCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	if changed, _, errDiff := computeDiff(diffCtx, cwd); errDiff == nil && len(changed) > 0 {
 		turn.ChangedFiles = changed
