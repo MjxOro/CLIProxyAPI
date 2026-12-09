@@ -248,21 +248,30 @@ func (t *Tracker) flushForRead() *sql.DB {
 }
 
 func pointFromRecord(record coreusage.Record) Point {
-	cacheRead := record.Detail.CacheReadTokens
-	if cacheRead == 0 {
-		cacheRead = record.Detail.CachedTokens
-	}
-	point := Point{
-		Requests:         1,
-		InputTokens:      record.Detail.InputTokens,
-		OutputTokens:     record.Detail.OutputTokens,
-		CacheReadTokens:  cacheRead,
-		CacheWriteTokens: record.Detail.CacheCreationTokens,
-	}
+	point := Point{Requests: 1, OutputTokens: record.Detail.OutputTokens}
+	point.InputTokens, point.CacheReadTokens, point.CacheWriteTokens = inputBuckets(record)
 	if record.Failed {
 		point.Failures = 1
 	}
 	return point
+}
+
+// inputBuckets splits a record's input into uncached, cache-read and cache-write tokens, so the
+// dashboard's hit rate means the same for every provider: OpenAI-style prompt_tokens include the
+// cached tokens, Claude's input_tokens do not.
+func inputBuckets(record coreusage.Record) (uncached, cacheRead, cacheWrite int64) {
+	detail := record.Detail
+	if detail.CacheReadTokens == 0 {
+		detail.CacheReadTokens = detail.CachedTokens
+	}
+	if b := detail.TokenBreakdown; !b.Valid() || b.Quality != coreusage.TokenAccountingQualityComplete {
+		detail.TokenBreakdown = coreusage.TokenBreakdown{}
+		detail = coreusage.EnsureTokenBreakdownForProvider(detail, record.Provider, record.ExecutorType)
+	}
+	if b := detail.TokenBreakdown; b.Valid() && b.Quality == coreusage.TokenAccountingQualityComplete {
+		return b.Input.UncachedTokens, b.Input.CacheReadTokens, b.Input.CacheWriteTokens
+	}
+	return detail.InputTokens, detail.CacheReadTokens, detail.CacheCreationTokens
 }
 
 // KeyHint renders a client key without revealing it: a readable name prefix such as

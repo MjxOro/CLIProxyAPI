@@ -84,6 +84,27 @@ func TestTrackerAttributesUsageToClientAndCredential(t *testing.T) {
 	}
 }
 
+func TestTrackerCountsCachedInputOnceForEveryProvider(t *testing.T) {
+	tracker := openTracker(t, filepath.Join(t.TempDir(), "hub.db"))
+	now := time.Unix(1_800_000_000, 0).UTC()
+	tracker.now = func() time.Time { return now }
+	ctx := context.Background()
+	// agy through cliproxy-antigravity reports OpenAI usage: prompt_tokens 9568 include 7174 cached.
+	tracker.HandleUsage(ctx, coreusage.Record{Provider: "agy", AuthID: "antigravity-a.json", RequestedAt: now,
+		Detail: coreusage.Detail{InputTokens: 9568, OutputTokens: 25, CachedTokens: 7174}})
+	// Claude reports input_tokens without the cache.
+	tracker.HandleUsage(ctx, coreusage.Record{Provider: "claude", AuthID: "claude-a.json", RequestedAt: now,
+		Detail: coreusage.Detail{InputTokens: 10, OutputTokens: 5, CacheReadTokens: 1000, CacheCreationTokens: 200}})
+
+	snapshot := tracker.Snapshot()
+	if a := snapshot.Accounts["antigravity-a.json"]; a.InputTokens != 9568-7174 || a.CacheReadTokens != 7174 || a.OutputTokens != 25 {
+		t.Fatalf("agy usage = %+v, want 2394 uncached input and 7174 cache reads", a)
+	}
+	if a := snapshot.Accounts["claude-a.json"]; a.InputTokens != 10 || a.CacheReadTokens != 1000 || a.CacheWriteTokens != 200 {
+		t.Fatalf("claude usage = %+v", a)
+	}
+}
+
 func TestActivityAndQuotaSurviveRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hub.db")
 	first := NewTracker()
