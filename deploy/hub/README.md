@@ -26,13 +26,14 @@ carrying it, so after the Google login the dashboard needs nothing else.
 
 | File | Tracked | Purpose |
 | --- | --- | --- |
-| `compose.yml` | yes | `cliproxy-hub` (image `cliproxy-hub:current`) and `cliproxy-hub-auth` (oauth2-proxy) |
-| `deploy.sh` | yes | Build from this checkout and restart; `--install` also installs the systemd unit |
-| `cliproxy-hub.service` | yes | systemd unit: `docker compose up -d --wait --no-build` at boot |
-| `cliproxy-agent-login.service` | yes | systemd user unit for the host-side agent sign-in helper (`cmd/agent-login`); `deploy.sh` installs it |
+| `compose.yml`, `proxy.conf` | yes | Always-on nginx front door (`cliproxy-hub`), blue/green backend slots (`cliproxy-blue`/`cliproxy-green`), and `cliproxy-hub-auth` (oauth2-proxy) |
+| `deploy.sh` | yes | Zero-downtime blue/green build + swap + conditional helper update; `--install` installs systemd units, `--start` boots the active slot |
+| `auto-deploy.sh` | yes | Locked auto-deploy driver (clean detached worktree -> zero-downtime `deploy.sh`), invoked by GitHub Actions or `cliproxy-hub-autodeploy.timer` |
+| `cliproxy-hub.service` | yes | systemd unit: `deploy.sh --start` at boot |
+| `cliproxy-agent-login.service` | yes | systemd user unit for the host-side agent sign-in & persistent `/v1/agy` session helper (`cmd/agent-login`); `deploy.sh` installs it |
 | `cliproxy-agent-update@.service`, `cliproxy-agent-update@.timer` | yes | systemd user units: daily `claude update` and `agy update` on the host (`@claude`, `@agy`); `deploy.sh` installs and enables them |
+| `cliproxy-hub-autodeploy.service`, `cliproxy-hub-autodeploy.timer` | yes | systemd user units: polls `origin/<HUB_DEPLOY_BRANCH>` every 2m and triggers zero-downtime deploys |
 | `traefik-route.yml` | yes | Template for the Traefik file route |
-| `.env` | no | Hostname, data dir, Google client, cookie and gate secrets (`.env.example`) |
 | `allowed-emails.txt` | no | Google accounts allowed in, one per line (`allowed-emails.example.txt`) |
 
 Hub data (config and subscription logins) lives in `HUB_DATA_DIR`, mounted at `/data`
@@ -54,15 +55,30 @@ covering the edge network so client addresses are real.
    of git). Traefik picks it up without a restart and issues the certificate.
 5. `./deploy.sh --install`
 
-## Updating
+## Updating & Zero-Downtime CI/CD
+
+Every deploy runs blue/green behind the always-on `cliproxy-hub` nginx front door: the standby slot
+(`cliproxy-blue` or `cliproxy-green`) builds and boots beside live traffic, passes `/healthz` with the
+new commit SHA, receives traffic atomically via `nginx -s reload` (preserving active SSE streams), and
+the old slot drains (`CLIPROXY_SHUTDOWN_DRAIN_MS=3000` -> `/healthz` 503 + graceful HTTP shutdown) before
+stopping. If the new container fails health checks, it is removed and the old slot keeps serving.
 
 ```bash
-git pull && deploy/hub/deploy.sh
+deploy/hub/deploy.sh               # manual zero-downtime deploy from current checkout
+deploy/hub/auto-deploy.sh --force  # deploy origin/<HUB_DEPLOY_BRANCH> from a clean worktree
 ```
+
+Continuous deployment runs automatically in two compatible ways (serialized via `flock`):
+- **Host timer (`cliproxy-hub-autodeploy.timer`):** installed and enabled by `deploy.sh`; polls
+  `origin/<HUB_DEPLOY_BRANCH>` every 2 minutes and builds from a clean detached worktree without
+  touching your local checkout.
+- **GitHub Actions (`.github/workflows/hub-ci.yml` + `.github/workflows/hub-deploy.yml`):**
+  `hub-ci.yml` validates Go formatting, `go vet`, tests, builds, deploy scripts, and `web/hub` on every
+  PR and push; `hub-deploy.yml` triggers instant deploys on push to `main` or `feat/subscription-hub`
+  when a `[self-hosted, cliproxy-hub]` runner is attached.
 
 Changing only `.env` or `allowed-emails.txt`: `sudo systemctl reload cliproxy-hub`
 (oauth2-proxy also reloads the allowlist on its own).
-
 The host's `claude` and `agy` update themselves once a day through the
 `cliproxy-agent-update@claude.timer` and `cliproxy-agent-update@agy.timer` user timers (each
 runs that CLI's own `update`; a CLI missing from `~/.local/bin` is skipped). Update now with
@@ -86,40 +102,23 @@ with hourly and daily charts per account and machine, Subscriptions, Agents, API
 - **Create an API key** for each machine, server or agent, and copy the setup it shows.
   Revoke keys you no longer use.
 
-### Google AI plan models through agy
+### Google AI plan models through host `agy` (`/model` → `/v1/agy`)
 
-The hub serves the Google AI plan's models (`agy/gemini-4-hydrogen`, `agy/gemini-4-neon`,
-`agy/gemini-4-carbon`, `agy/claude-opus-5-5`, ...) through the
-[cliproxy-antigravity](https://github.com/adeebahmad01/cliproxy-antigravity) plugin, which runs
-the unmodified `agy` CLI headless and hands it the client's tools: agy decides, the client's
-harness runs the tool calls. agy keeps its own login in `HUB_DATA_DIR/agy-accounts`; sign it in
-from **Subscriptions → Google Antigravity (Gemini)**.
+When `agent-login.sock` is present in `HUB_DATA_DIR`, the hub registers the host's signed-in `agy`
+models (`agy/gemini-4-hydrogen`, `agy/gemini-4-neon`, `agy/gemini-4-carbon`, `agy/claude-opus-5-5`,
+...) natively under provider `agy-host` (taking precedence over `cliproxy-antigravity` if it is
+still loaded). Picking `agy/gemini-4-neon` in OMP or Claude Code's `/model` picker routes into
+persistent `/agy/sessions` on `cliproxy-agent-login`:
 
-- Plugin: `HUB_DATA_DIR/plugins/cliproxy-antigravity.so` (a release from its GitHub page,
-  checked against the release's `checksums.txt`), configured in the hub config as below.
-  `mode: "acp"` is required: the plugin's default, `print`, starts a new `agy -p` for every
-  request and replays the whole transcript, so agy's prompt cache never hits. In `acp` mode it
-  keeps one resident `agy acp` per account and reuses the session whose transcript matches.
-
-  ```yaml
-  plugins:
-      enabled: true
-      dir: "/data/plugins"
-      configs:
-          cliproxy-antigravity:
-              enabled: true
-              mode: "acp"
-              binary_path: "/opt/agy/agy"
-              accounts_dir: "/data/agy-accounts"
-              workdir: "/data/agy-workspace"
-  ```
-- agy: the host's `HUB_AGY_DIR` (normally `~/.local/bin`) is mounted read-only at `/opt/agy`,
-  so the daily `agy update` on the host reaches the container.
-- One model per family: the plugin also lists every model once per effort
-  (`agy/gemini-4-neon-high`) plus two built-in placeholders; `oauth.excluded-models.agy` hides
-  those. The base model carries agy's efforts as its reasoning levels, and the client's reasoning
-  level becomes `agy --effort`.
-
+- Unmodified `agy` runs with its own tools, `--mode auto`, `--dangerously-skip-permissions`, and
+  `--conversation <id>` (client `tools` are never forwarded).
+- Client session IDs bind to persistent host sessions (`hub-sess:<hash>`), surviving hub deploys and
+  sending only the new user delta on follow-up turns so `agy`'s native prompt cache stays warm (~93%+).
+- Working directory is detected from the harness's prompt (`X-Agy-Cwd`, OMP, or Claude Code) on the
+  hub host, falling back automatically to a managed workspace for remote devices.
+- One model per family with effort levels (`low`/`medium`/`high`/`xhigh`/`max`) mapped from the
+  harness's reasoning slider (`oauth.excluded-models.agy` and `oauth.excluded-models.agy-host` both apply).
+- Sign the host's `agy` in from **Agents on this box → Antigravity CLI (agy) → Sign in**.
 ### Remote agy terminal agent (`/v1/agy`)
 
 Any harness with a hub API key can also use the host's unmodified `agy` as a persistent

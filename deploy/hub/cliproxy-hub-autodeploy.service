@@ -1,0 +1,12 @@
+# User service on the hub host: checks origin/<HUB_DEPLOY_BRANCH> for new commits and
+# runs a zero-downtime blue/green deploy from a clean worktree.
+# deploy.sh renders @REPO_DIR@ and installs it to ~/.config/systemd/user/.
+[Unit]
+Description=CLIProxyAPI hub auto-deploy check
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env bash @REPO_DIR@/deploy/hub/auto-deploy.sh
