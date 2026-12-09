@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -61,6 +62,10 @@ type Config struct {
 	PollEvery time.Duration
 	// StatusTimeout bounds one `agy models` sign-in check.
 	StatusTimeout time.Duration
+	// StateDir stores persistent /agy/sessions metadata and managed workspaces.
+	StateDir string
+	// AllowedRoots restricts host cwd paths accepted by POST /agy/sessions.
+	AllowedRoots []string
 }
 
 func (c Config) withDefaults() Config {
@@ -78,6 +83,20 @@ func (c Config) withDefaults() Config {
 	}
 	if c.StatusTimeout <= 0 {
 		c.StatusTimeout = 30 * time.Second
+	}
+	if strings.TrimSpace(c.StateDir) == "" {
+		if home, errHome := os.UserHomeDir(); errHome == nil && home != "" {
+			c.StateDir = filepath.Join(home, ".local", "state", "cliproxy-agy")
+		}
+	}
+	if len(c.AllowedRoots) == 0 {
+		if home, errHome := os.UserHomeDir(); errHome == nil && home != "" {
+			c.AllowedRoots = append(c.AllowedRoots, home)
+		}
+		c.AllowedRoots = append(c.AllowedRoots, "/tmp")
+		if td := os.TempDir(); td != "" && td != "/tmp" {
+			c.AllowedRoots = append(c.AllowedRoots, td)
+		}
 	}
 	return c
 }
@@ -97,27 +116,36 @@ type Status struct {
 	Login     Login  `json:"login"`
 }
 
-// Service runs at most one sign-in at a time and keeps the latest quota reading.
+// Service runs sign-ins, tracks quota readings, and manages persistent agy terminal-agent sessions.
 type Service struct {
-	cfg     Config
-	startMu sync.Mutex
-	mu      sync.Mutex
-	cur     *session
-	quotas  quotaCache
+	cfg      Config
+	startMu  sync.Mutex
+	mu       sync.Mutex
+	cur      *session
+	quotas   quotaCache
+	models   modelCache
+	sessions *sessionStore
 }
 
 // New returns a Service for the given programs.
 func New(cfg Config) *Service {
-	return &Service{cfg: cfg.withDefaults()}
+	c := cfg.withDefaults()
+	return &Service{
+		cfg:      c,
+		sessions: newSessionStore(c),
+	}
 }
 
-// Close stops a running sign-in.
+// Close stops any running sign-in and active agy session turns.
 func (s *Service) Close() {
 	s.mu.Lock()
 	sess := s.cur
 	s.mu.Unlock()
 	if sess != nil {
 		sess.stop()
+	}
+	if s.sessions != nil {
+		s.sessions.closeAll()
 	}
 }
 
@@ -535,6 +563,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /agy/quota", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.Quota(r.Context(), r.URL.Query().Get("refresh") != ""))
 	})
+	s.registerSessionRoutes(mux)
 	return mux
 }
 

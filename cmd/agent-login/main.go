@@ -39,6 +39,7 @@ func main() {
 	socket := flag.String("socket", filepath.Join(home, ".cli-proxy-api", "agent-login.sock"), "unix socket the hub reaches this helper on")
 	agy := flag.String("agy", filepath.Join(home, ".local", "bin", "agy"), "Antigravity CLI binary")
 	script := flag.String("script", "script", "util-linux script(1), which gives agy a terminal")
+	stateDir := flag.String("state-dir", filepath.Join(home, ".local", "state", "cliproxy-agy"), "directory for persistent agy sessions and managed workspaces")
 	flag.Parse()
 
 	scriptPath, errScript := exec.LookPath(*script)
@@ -48,7 +49,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	service := agentlogin.New(agentlogin.Config{Agy: *agy, Script: scriptPath})
+	service := agentlogin.New(agentlogin.Config{Agy: *agy, Script: scriptPath, StateDir: *stateDir})
 	defer service.Close()
 	mux := http.NewServeMux()
 	mux.Handle("/", service.Handler())
