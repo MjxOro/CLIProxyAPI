@@ -1,0 +1,40 @@
+name: hub-deploy
+
+# Continuous zero-downtime deployment for the subscription hub:
+# Every merge/push to main or feat/subscription-hub triggers a serialized blue/green
+# rollout on the hub host (never dropping in-flight connections).
+# Runs directly via the locked auto-deploy.sh driver, which builds from a clean detached
+# worktree so active local branches on the host are untouched.
+on:
+  push:
+    branches:
+      - main
+      - feat/subscription-hub
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch to deploy (defaults to workflow ref)"
+        required: false
+        type: string
+      force:
+        description: "Force rebuild even if commit SHA matches last deploy"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: cliproxy-hub-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, cliproxy-hub]
+    steps:
+      - name: Zero-downtime blue/green deploy
+        run: |
+          BRANCH="${{ inputs.branch || github.ref_name }}"
+          ARGS=(--from-ci --branch "$BRANCH")
+          if [ "${{ inputs.force }}" = "true" ]; then
+            ARGS+=(--force)
+          fi
+          /home/mjxoro/projects/CLIProxyAPI/deploy/hub/auto-deploy.sh "${ARGS[@]}"

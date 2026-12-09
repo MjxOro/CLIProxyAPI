@@ -1,0 +1,67 @@
+name: hub-ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - feat/subscription-hub
+
+permissions:
+  contents: read
+
+jobs:
+  go-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Format check
+        run: |
+          unformatted=$(gofmt -l cmd/agent-login internal/agentlogin internal/hubstats internal/runtime/executor/agy_session_executor*.go sdk/cliproxy/service_agy_host*.go internal/api/server_agy*.go)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Vet hub packages
+        run: go vet ./cmd/agent-login/... ./internal/agentlogin/... ./internal/hubstats/... ./internal/api/... ./internal/runtime/executor/... ./sdk/cliproxy/...
+      - name: Test hub & agy executor packages
+        run: |
+          go test -count=1 ./cmd/agent-login/... ./internal/agentlogin/... ./internal/hubstats/... ./sdk/cliproxy/usage/...
+          go test -count=1 -run 'TestAgySessionExecutor' ./internal/runtime/executor
+          go test -count=1 -run 'TestSyncAgyHostOnce' ./sdk/cliproxy
+          go test -count=1 -run 'TestServerAgy|TestHealthz' ./internal/api
+      - name: Build server & agent-login binaries
+        run: |
+          go build -o test-server ./cmd/server
+          go build -o test-agent-login ./cmd/agent-login
+          rm -f test-server test-agent-login
+
+  deploy-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Syntax check deploy scripts
+        run: |
+          bash -n deploy/hub/deploy.sh
+          bash -n deploy/hub/auto-deploy.sh
+
+  hub-web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+      - name: Build hub dashboard
+        working-directory: web/hub
+        run: |
+          bun install --frozen-lockfile
+          bun run build

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -107,6 +108,8 @@ type Server struct {
 
 	exampleAPIKeySafeModeEnabled bool
 	exampleAPIKeySafeModeActive  atomic.Bool
+
+	draining atomic.Bool
 }
 
 // NewServer creates and initializes a new API server instance.
@@ -420,6 +423,7 @@ func (s *Server) Start() error {
 //   - error: An error if the server fails to stop
 func (s *Server) Stop(ctx context.Context) error {
 	log.Debug("Stopping API server...")
+	s.draining.Store(true)
 
 	if s.keepAliveEnabled {
 		select {
@@ -428,21 +432,38 @@ func (s *Server) Stop(ctx context.Context) error {
 		}
 	}
 
-	s.listenerMu.Lock()
-	muxHTTP := s.muxHTTPListener
-	s.muxHTTPListener = nil
-	muxBase := s.muxBaseListener
-	s.muxBaseListener = nil
-	s.listenerMu.Unlock()
-
-	if muxHTTP != nil {
-		_ = muxHTTP.Close()
-	}
-	if muxBase != nil {
-		if errCloseBase := muxBase.Close(); errCloseBase != nil && !errors.Is(errCloseBase, net.ErrClosed) {
-			log.Debugf("failed to close shared listener: %v", errCloseBase)
+	drainMS := 0
+	if rawDrain := strings.TrimSpace(os.Getenv("CLIPROXY_SHUTDOWN_DRAIN_MS")); rawDrain != "" {
+		if parsed, errParse := strconv.Atoi(rawDrain); errParse == nil && parsed > 0 {
+			drainMS = parsed
 		}
 	}
+
+	if drainMS > 0 && s.server != nil {
+		// Keep /healthz returning 503 while existing load balancers notice and stop dialing
+		// this replica, then gracefully drain in-flight HTTP/SSE requests before exit.
+		drainTimer := time.NewTimer(time.Duration(drainMS) * time.Millisecond)
+		select {
+		case <-drainTimer.C:
+		case <-ctx.Done():
+			drainTimer.Stop()
+		}
+		errShutdown := s.server.Shutdown(ctx)
+		if errors.Is(errShutdown, http.ErrServerClosed) || errors.Is(errShutdown, net.ErrClosed) {
+			errShutdown = nil
+		}
+		s.closeMuxListeners()
+		if s.codexLiveHandler != nil {
+			s.codexLiveHandler.Close()
+		}
+		if errShutdown != nil {
+			return fmt.Errorf("failed to shutdown HTTP server: %v", errShutdown)
+		}
+		log.Debug("API server stopped")
+		return nil
+	}
+
+	s.closeMuxListeners()
 
 	// Close the HTTP server immediately without graceful draining.
 	var errCloseServer error
@@ -461,4 +482,22 @@ func (s *Server) Stop(ctx context.Context) error {
 
 	log.Debug("API server stopped")
 	return nil
+}
+
+func (s *Server) closeMuxListeners() {
+	s.listenerMu.Lock()
+	muxHTTP := s.muxHTTPListener
+	s.muxHTTPListener = nil
+	muxBase := s.muxBaseListener
+	s.muxBaseListener = nil
+	s.listenerMu.Unlock()
+
+	if muxHTTP != nil {
+		_ = muxHTTP.Close()
+	}
+	if muxBase != nil {
+		if errCloseBase := muxBase.Close(); errCloseBase != nil && !errors.Is(errCloseBase, net.ErrClosed) {
+			log.Debugf("failed to close shared listener: %v", errCloseBase)
+		}
+	}
 }

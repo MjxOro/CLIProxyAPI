@@ -73,7 +73,7 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 		entry["token_usage"] = activity.Accounts[auth.ID]
 		accounts = append(accounts, entry)
 	}
-	if entry := h.hubAgyAccount(c.Request.Context()); entry != nil {
+	if entry := h.hubAgyAccount(c.Request.Context(), activity.Accounts[hubAgyProvider]); entry != nil {
 		accounts = append(accounts, entry)
 	}
 	sort.SliceStable(accounts, func(i, j int) bool {
@@ -155,7 +155,7 @@ func hubHasRefreshToken(auth *coreauth.Auth) bool {
 // hubAgyAccount returns the dashboard row for the Google account the host's agy is signed in
 // with, carrying the quota agy last reported (read by the host helper at most every few
 // minutes). It returns nil when the helper reports no signed-in account.
-func (h *Handler) hubAgyAccount(ctx context.Context) gin.H {
+func (h *Handler) hubAgyAccount(ctx context.Context, usage hubstats.TokenUsage) gin.H {
 	agyQuota := h.fetchAgyQuota(ctx)
 	if agyQuota.Email == "" && len(agyQuota.Windows) == 0 {
 		return nil
@@ -183,6 +183,7 @@ func (h *Handler) hubAgyAccount(ctx context.Context) gin.H {
 		"health_detail": detail,
 		"can_refresh":   false,
 		"quota_windows": windows,
+		"token_usage":   usage,
 	}
 	if agyQuota.Email != "" {
 		entry["email"] = agyQuota.Email

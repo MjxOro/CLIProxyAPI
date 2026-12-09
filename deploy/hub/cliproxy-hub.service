@@ -13,9 +13,9 @@ Wants=network-online.target
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/home/mjxoro/projects/CLIProxyAPI/deploy/hub
-ExecStart=/usr/bin/docker compose up -d --wait --no-build
-ExecStop=/usr/bin/docker compose stop
-ExecReload=/usr/bin/docker compose up -d --wait --no-build
+ExecStart=/usr/bin/env bash /home/mjxoro/projects/CLIProxyAPI/deploy/hub/deploy.sh --start
+ExecStop=/usr/bin/docker compose --profile blue --profile green stop
+ExecReload=/usr/bin/env bash /home/mjxoro/projects/CLIProxyAPI/deploy/hub/deploy.sh --start
 TimeoutStartSec=180
 
 [Install]
