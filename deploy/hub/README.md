@@ -96,7 +96,23 @@ harness runs the tool calls. agy keeps its own login in `HUB_DATA_DIR/agy-accoun
 from **Subscriptions → Google Antigravity (Gemini)**.
 
 - Plugin: `HUB_DATA_DIR/plugins/cliproxy-antigravity.so` (a release from its GitHub page,
-  checked against the release's `checksums.txt`), configured under `plugins:` in the hub config.
+  checked against the release's `checksums.txt`), configured in the hub config as below.
+  `mode: "acp"` is required: the plugin's default, `print`, starts a new `agy -p` for every
+  request and replays the whole transcript, so agy's prompt cache never hits. In `acp` mode it
+  keeps one resident `agy acp` per account and reuses the session whose transcript matches.
+
+  ```yaml
+  plugins:
+      enabled: true
+      dir: "/data/plugins"
+      configs:
+          cliproxy-antigravity:
+              enabled: true
+              mode: "acp"
+              binary_path: "/opt/agy/agy"
+              accounts_dir: "/data/agy-accounts"
+              workdir: "/data/agy-workspace"
+  ```
 - agy: the host's `HUB_AGY_DIR` (normally `~/.local/bin`) is mounted read-only at `/opt/agy`,
   so the daily `agy update` on the host reaches the container.
 - One model per family: the plugin also lists every model once per effort
