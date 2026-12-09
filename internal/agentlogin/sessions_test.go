@@ -1,0 +1,455 @@
+package agentlogin
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const fakeSessionAgy = `#!/bin/sh
+set -eu
+if [ "${1:-}" = "models" ]; then
+  printf 'Fetching available models...\n'
+  printf 'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n'
+  printf 'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n'
+  printf 'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n'
+  printf 'gemini-4-carbon-low\tGemini 4 Carbon (Low)\n'
+  printf 'gemini-4-carbon-high\tGemini 4 Carbon (High)\n'
+  exit 0
+fi
+
+model=""
+effort=""
+conv=""
+prompt=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --model) model="$2"; shift 2 ;;
+    --effort) effort="$2"; shift 2 ;;
+    --conversation) conv="$2"; shift 2 ;;
+    --mode|--output-format) shift 2 ;;
+    --dangerously-skip-permissions) shift ;;
+    -p) prompt="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+
+case "$prompt" in
+  SLEEP*)
+    sleep 30
+    exit 0
+    ;;
+  EDIT_FILE*)
+    printf 'updated content\n' > hello.txt
+    printf 'brand new\n' > added.txt
+    ;;
+esac
+
+if [ -z "$conv" ]; then
+  conv="conv-1111"
+  in_tok=1000
+  cache_tok=0
+  reply="TURN1:${model}:${effort}:${prompt}"
+else
+  in_tok=240
+  cache_tok=960
+  reply="TURN2:${conv}:${model}:${effort}:${prompt}"
+fi
+
+printf '{"event":"init","conversation_id":"%s","init":{"model":"%s"}}\n' "$conv" "$model"
+printf '{"event":"step_update","step_update":{"conversation_id":"%s","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"%s"}}\n' "$conv" "$reply"
+printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","response":"%s\\n","duration_seconds":0.42,"num_turns":1,"usage":{"input_tokens":%d,"output_tokens":10,"thinking_tokens":0,"cache_read_tokens":%d,"total_tokens":%d}}}\n' \
+  "$conv" "$reply" "$in_tok" "$cache_tok" "$((in_tok + 10))"
+`
+
+func newSessionTestServer(t *testing.T) (*Service, *httptest.Server, string) {
+	t.Helper()
+	dir := t.TempDir()
+	agyBin := filepath.Join(dir, "agy")
+	if err := os.WriteFile(agyBin, []byte(fakeSessionAgy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(dir, "state")
+	allowedRoot := filepath.Join(dir, "allowed")
+	if err := os.MkdirAll(allowedRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Agy:           agyBin,
+		Script:        "/bin/sh",
+		StateDir:      stateDir,
+		AllowedRoots:  []string{allowedRoot},
+		StatusTimeout: 5 * time.Second,
+	})
+	t.Cleanup(svc.Close)
+	ts := httptest.NewServer(svc.Handler())
+	t.Cleanup(ts.Close)
+	return svc, ts, allowedRoot
+}
+
+func makeTarGz(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	for name, content := range files {
+		hdr := &tar.Header{
+			Name:     name,
+			Mode:     0o644,
+			Size:     int64(len(content)),
+			Typeflag: tar.TypeReg,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestAgyModelsAndInfo(t *testing.T) {
+	_, ts, _ := newSessionTestServer(t)
+
+	resp, err := http.Get(ts.URL + "/agy/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /agy/models status = %d", resp.StatusCode)
+	}
+	var modelsResp struct {
+		Models []ModelSpec `json:"models"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&modelsResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(modelsResp.Models) != 2 {
+		t.Fatalf("models count = %d, want 2: %+v", len(modelsResp.Models), modelsResp.Models)
+	}
+	if modelsResp.Models[0].ID != "gemini-4-hydrogen" || len(modelsResp.Models[0].Efforts) != 3 {
+		t.Fatalf("unexpected hydrogen spec: %+v", modelsResp.Models[0])
+	}
+
+	infoResp, err := http.Get(ts.URL + "/agy/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = infoResp.Body.Close() }()
+	var info struct {
+		Available bool        `json:"available"`
+		SignedIn  bool        `json:"signed_in"`
+		Host      string      `json:"host"`
+		Models    []ModelSpec `json:"models"`
+	}
+	if err := json.NewDecoder(infoResp.Body).Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	if !info.Available || !info.SignedIn || info.Host == "" || len(info.Models) != 2 {
+		t.Fatalf("unexpected /agy/info: %+v", info)
+	}
+}
+
+func TestAgyMultiTurnStreamingAndPersistence(t *testing.T) {
+	svc, ts, _ := newSessionTestServer(t)
+
+	// Turn 1: create managed session with prompt and xhigh on carbon (must clamp to high).
+	createBody := `{"title":"demo","model":"gemini-4-carbon","effort":"xhigh","prompt":"hello world"}`
+	resp, err := http.Post(ts.URL+"/agy/sessions", "application/json", strings.NewReader(createBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create status = %d: %s", resp.StatusCode, b)
+	}
+	var turn1Resp struct {
+		Session SessionDetail `json:"session"`
+		Turn    TurnRecord    `json:"turn"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&turn1Resp); err != nil {
+		t.Fatal(err)
+	}
+	sid := turn1Resp.Session.ID
+	if sid == "" || turn1Resp.Session.ConversationID != "conv-1111" {
+		t.Fatalf("unexpected session after turn 1: %+v", turn1Resp.Session)
+	}
+	if turn1Resp.Turn.Effort != "high" || !strings.Contains(turn1Resp.Turn.Response, "TURN1:gemini-4-carbon:high:hello world") {
+		t.Fatalf("unexpected turn 1: %+v", turn1Resp.Turn)
+	}
+
+	// Turn 2: streaming follow-up must pass --conversation conv-1111 and report 80% cache hit.
+	turn2Body := `{"prompt":"follow up","stream":true}`
+	resp2, err := http.Post(ts.URL+"/agy/sessions/"+sid+"/turns", "application/json", strings.NewReader(turn2Body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp2.Body.Close() }()
+	if resp2.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp2.Body)
+		t.Fatalf("turn 2 status = %d: %s", resp2.StatusCode, b)
+	}
+	rawStream, err := io.ReadAll(resp2.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawStream)), "\n")
+	if len(lines) < 3 {
+		t.Fatalf("expected >= 3 NDJSON lines, got %d:\n%s", len(lines), rawStream)
+	}
+	var complete struct {
+		Event   string        `json:"event"`
+		Session SessionDetail `json:"session"`
+		Turn    TurnRecord    `json:"turn"`
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &complete); err != nil {
+		t.Fatalf("decode turn_complete: %v", err)
+	}
+	if complete.Event != "turn_complete" || complete.Turn.Index != 2 || complete.Turn.CacheHitPercent != 80 {
+		t.Fatalf("unexpected turn_complete: %+v", complete)
+	}
+	if !strings.Contains(complete.Turn.Response, "TURN2:conv-1111:") {
+		t.Fatalf("turn 2 did not resume conversation: %q", complete.Turn.Response)
+	}
+	if complete.Session.Usage.InputTokens != 1240 || complete.Session.Usage.CacheReadTokens != 960 {
+		t.Fatalf("accumulated usage wrong: %+v", complete.Session.Usage)
+	}
+
+	// Restart service against same StateDir and confirm persistence.
+	reloaded := New(svc.cfg)
+	defer reloaded.Close()
+	ts2 := httptest.NewServer(reloaded.Handler())
+	defer ts2.Close()
+
+	getResp, err := http.Get(ts2.URL + "/agy/sessions/" + sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = getResp.Body.Close() }()
+	var detailResp struct {
+		Session SessionDetail `json:"session"`
+	}
+	if err := json.NewDecoder(getResp.Body).Decode(&detailResp); err != nil {
+		t.Fatal(err)
+	}
+	if detailResp.Session.TurnsCount != 2 || detailResp.Session.ConversationID != "conv-1111" {
+		t.Fatalf("reloaded session mismatch: %+v", detailResp.Session)
+	}
+}
+
+func TestAgyWorkspaceSyncDiffFileReadAndDelete(t *testing.T) {
+	_, ts, allowedRoot := newSessionTestServer(t)
+
+	// Create empty managed session.
+	resp, err := http.Post(ts.URL+"/agy/sessions", "application/json", strings.NewReader(`{"title":"ws"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("empty create status = %d, want 201", resp.StatusCode)
+	}
+	var created struct {
+		Session SessionDetail `json:"session"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	sid := created.Session.ID
+	wsPath := created.Session.CWD
+
+	// Tar-slip upload must be rejected.
+	badArchive := makeTarGz(t, map[string]string{"../escape.txt": "nope"})
+	reqBad, _ := http.NewRequest(http.MethodPut, ts.URL+"/agy/sessions/"+sid+"/workspace", bytes.NewReader(badArchive))
+	respBad, err := http.DefaultClient.Do(reqBad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respBad.Body.Close()
+	if respBad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("tar-slip status = %d, want 400", respBad.StatusCode)
+	}
+
+	// Valid upload seeds workspace.
+	goodArchive := makeTarGz(t, map[string]string{"hello.txt": "initial\n"})
+	reqGood, _ := http.NewRequest(http.MethodPut, ts.URL+"/agy/sessions/"+sid+"/workspace", bytes.NewReader(goodArchive))
+	respGood, err := http.DefaultClient.Do(reqGood)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = respGood.Body.Close() }()
+	if respGood.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(respGood.Body)
+		t.Fatalf("workspace upload status = %d: %s", respGood.StatusCode, b)
+	}
+
+	// Turn edits hello.txt and creates untracked added.txt.
+	turnResp, err := http.Post(ts.URL+"/agy/sessions/"+sid+"/turns", "application/json", strings.NewReader(`{"prompt":"EDIT_FILE"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = turnResp.Body.Close()
+	if turnResp.StatusCode != http.StatusOK {
+		t.Fatalf("edit turn status = %d", turnResp.StatusCode)
+	}
+
+	// Diff must contain both modified hello.txt and untracked added.txt.
+	diffResp, err := http.Get(ts.URL + "/agy/sessions/" + sid + "/diff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = diffResp.Body.Close() }()
+	var diffData struct {
+		ChangedFiles []string `json:"changed_files"`
+		Patch        string   `json:"patch"`
+	}
+	if err := json.NewDecoder(diffResp.Body).Decode(&diffData); err != nil {
+		t.Fatal(err)
+	}
+	if len(diffData.ChangedFiles) != 2 || !strings.Contains(diffData.Patch, "updated content") || !strings.Contains(diffData.Patch, "brand new") {
+		t.Fatalf("unexpected diff: %+v", diffData)
+	}
+
+	// File read returns raw bytes.
+	fileResp, err := http.Get(ts.URL + "/agy/sessions/" + sid + "/files/added.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileBytes, _ := io.ReadAll(fileResp.Body)
+	_ = fileResp.Body.Close()
+	if fileResp.StatusCode != http.StatusOK || string(fileBytes) != "brand new\n" {
+		t.Fatalf("file read = %d %q", fileResp.StatusCode, fileBytes)
+	}
+
+	// Delete removes managed workspace.
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/agy/sessions/"+sid, nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete status = %d", delResp.StatusCode)
+	}
+	if _, errStat := os.Stat(wsPath); !os.IsNotExist(errStat) {
+		t.Fatalf("managed workspace %s still exists after delete", wsPath)
+	}
+
+	// Host session: delete must NOT remove host directory; outside allowed roots rejected.
+	hostDir := filepath.Join(allowedRoot, "proj")
+	if err := os.MkdirAll(hostDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hostResp, err := http.Post(ts.URL+"/agy/sessions", "application/json", strings.NewReader(`{"cwd":"`+hostDir+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hostCreated struct {
+		Session SessionDetail `json:"session"`
+	}
+	_ = json.NewDecoder(hostResp.Body).Decode(&hostCreated)
+	_ = hostResp.Body.Close()
+	if hostResp.StatusCode != http.StatusCreated || hostCreated.Session.WorkspaceKind != "host" {
+		t.Fatalf("host session create = %d %+v", hostResp.StatusCode, hostCreated.Session)
+	}
+	delHostReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/agy/sessions/"+hostCreated.Session.ID, nil)
+	delHostResp, _ := http.DefaultClient.Do(delHostReq)
+	_ = delHostResp.Body.Close()
+	if _, errStat := os.Stat(hostDir); errStat != nil {
+		t.Fatalf("host dir was deleted or damaged: %v", errStat)
+	}
+}
+
+func TestAgyBusyGuardAndCancel(t *testing.T) {
+	_, ts, _ := newSessionTestServer(t)
+
+	resp, err := http.Post(ts.URL+"/agy/sessions", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		Session SessionDetail `json:"session"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&created)
+	_ = resp.Body.Close()
+	sid := created.Session.ID
+
+	done := make(chan *http.Response, 1)
+	go func() {
+		r, _ := http.Post(ts.URL+"/agy/sessions/"+sid+"/turns", "application/json", strings.NewReader(`{"prompt":"SLEEP_LONG"}`))
+		done <- r
+	}()
+
+	// Wait until session shows running.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r, _ := http.Get(ts.URL + "/agy/sessions/" + sid)
+		var d struct {
+			Session SessionDetail `json:"session"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&d)
+		_ = r.Body.Close()
+		if d.Session.Status == "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("session never transitioned to running")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Second concurrent turn must return 409 Conflict.
+	busyResp, err := http.Post(ts.URL+"/agy/sessions/"+sid+"/turns", "application/json", strings.NewReader(`{"prompt":"second"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = busyResp.Body.Close()
+	if busyResp.StatusCode != http.StatusConflict {
+		t.Fatalf("concurrent turn status = %d, want 409", busyResp.StatusCode)
+	}
+
+	// Cancel stops the sleeping turn cleanly.
+	cancelResp, err := http.Post(ts.URL+"/agy/sessions/"+sid+"/cancel", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cancelResp.Body.Close()
+	if cancelResp.StatusCode != http.StatusOK {
+		t.Fatalf("cancel status = %d", cancelResp.StatusCode)
+	}
+
+	select {
+	case firstResp := <-done:
+		if firstResp == nil {
+			t.Fatal("first turn returned nil response")
+		}
+		var out struct {
+			Turn TurnRecord `json:"turn"`
+		}
+		_ = json.NewDecoder(firstResp.Body).Decode(&out)
+		_ = firstResp.Body.Close()
+		if out.Turn.Status != "CANCELLED" {
+			t.Fatalf("cancelled turn status = %q, want CANCELLED", out.Turn.Status)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancelled turn did not finish in time")
+	}
+}

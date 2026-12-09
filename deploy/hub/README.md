@@ -120,5 +120,17 @@ from **Subscriptions → Google Antigravity (Gemini)**.
   those. The base model carries agy's efforts as its reasoning levels, and the client's reasoning
   level becomes `agy --effort`.
 
+### Remote agy terminal agent (`/v1/agy`)
+
+Any harness with a hub API key can also use the host's unmodified `agy` as a persistent
+terminal agent over `/v1/agy/*` (forwarded through `agent-login.sock` to `cliproxy-agent-login`):
+
+- `GET /v1/agy` discovers availability, host, models/efforts, quota and open sessions.
+- `POST /v1/agy/sessions` and `POST /v1/agy/sessions/:id/turns` run `agy --output-format stream-json`
+  natively with `--conversation <id>` so `agy` keeps its own tools and warm prompt cache.
+- `PUT /v1/agy/sessions/:id/workspace`, `GET /v1/agy/sessions/:id/diff` and `GET /v1/agy/sessions/:id/files/*`
+  let remote devices sync a repo snapshot and pull edits back as a git patch.
+- Google OAuth login routes (`/agy/login`, `/agy/code`) remain exclusively behind oauth2-proxy on `/v8/management/agents/*`.
+
 Logs: `docker logs -f cliproxy-hub`, `docker logs -f cliproxy-hub-auth`,
 `journalctl --user -u cliproxy-agent-login -f` and `journalctl --user -u 'cliproxy-agent-update@*'`.
