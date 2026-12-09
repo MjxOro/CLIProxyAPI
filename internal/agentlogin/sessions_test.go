@@ -56,19 +56,32 @@ esac
 
 if [ -z "$conv" ]; then
   conv="conv-1111"
-  in_tok=1000
-  cache_tok=0
+  step_idx=1
+  step_in=1000
+  step_out=10
+  step_cache=0
+  cum_in=1000
+  cum_out=10
+  cum_cache=0
   reply="TURN1:${model}:${effort}:${prompt}"
 else
-  in_tok=240
-  cache_tok=960
+  step_idx=3
+  step_in=240
+  step_out=12
+  step_cache=960
+  # Real agy reports cumulative conversation usage in result.usage.
+  cum_in=1240
+  cum_out=22
+  cum_cache=960
   reply="TURN2:${conv}:${model}:${effort}:${prompt}"
 fi
 
 printf '{"event":"init","conversation_id":"%s","init":{"model":"%s"}}\n' "$conv" "$model"
-printf '{"event":"step_update","step_update":{"conversation_id":"%s","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"%s"}}\n' "$conv" "$reply"
-printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","response":"%s\\n","duration_seconds":0.42,"num_turns":1,"usage":{"input_tokens":%d,"output_tokens":10,"thinking_tokens":0,"cache_read_tokens":%d,"total_tokens":%d}}}\n' \
-  "$conv" "$reply" "$in_tok" "$cache_tok" "$((in_tok + 10))"
+printf '{"event":"step_update","step_update":{"conversation_id":"%s","step_index":%d,"state":"ACTIVE","step_type":"agent_response","text_delta":"%s"}}\n' "$conv" "$step_idx" "$reply"
+printf '{"event":"step_update","step_update":{"conversation_id":"%s","step_index":%d,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":%d,"output_tokens":%d,"thinking_tokens":0,"cache_read_tokens":%d,"total_tokens":%d}}}\n' \
+  "$conv" "$step_idx" "$step_in" "$step_out" "$step_cache" "$((step_in + step_out))"
+printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","response":"%s\\n","duration_seconds":0.42,"num_turns":1,"usage":{"input_tokens":%d,"output_tokens":%d,"thinking_tokens":0,"cache_read_tokens":%d,"total_tokens":%d}}}\n' \
+  "$conv" "$reply" "$cum_in" "$cum_out" "$cum_cache" "$((cum_in + cum_out))"
 `
 
 func newSessionTestServer(t *testing.T) (*Service, *httptest.Server, string) {
@@ -226,11 +239,14 @@ func TestAgyMultiTurnStreamingAndPersistence(t *testing.T) {
 	if complete.Event != "turn_complete" || complete.Turn.Index != 2 || complete.Turn.CacheHitPercent != 80 {
 		t.Fatalf("unexpected turn_complete: %+v", complete)
 	}
+	if complete.Turn.Usage.InputTokens != 240 || complete.Turn.Usage.OutputTokens != 12 || complete.Turn.Usage.CacheReadTokens != 960 {
+		t.Fatalf("per-turn usage wrong (must not include turn 1 cumulative total): %+v", complete.Turn.Usage)
+	}
 	if !strings.Contains(complete.Turn.Response, "TURN2:conv-1111:") {
 		t.Fatalf("turn 2 did not resume conversation: %q", complete.Turn.Response)
 	}
-	if complete.Session.Usage.InputTokens != 1240 || complete.Session.Usage.CacheReadTokens != 960 {
-		t.Fatalf("accumulated usage wrong: %+v", complete.Session.Usage)
+	if complete.Session.Usage.InputTokens != 1240 || complete.Session.Usage.OutputTokens != 22 || complete.Session.Usage.CacheReadTokens != 960 {
+		t.Fatalf("accumulated usage wrong (must not double-count turn 1): %+v", complete.Session.Usage)
 	}
 
 	// Restart service against same StateDir and confirm persistence.

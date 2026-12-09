@@ -73,6 +73,38 @@ func (u *Usage) add(other Usage) {
 	u.TotalTokens += other.TotalTokens
 }
 
+func (u Usage) isZero() bool {
+	return u.InputTokens == 0 &&
+		u.OutputTokens == 0 &&
+		u.ThinkingTokens == 0 &&
+		u.CacheReadTokens == 0 &&
+		u.TotalTokens == 0
+}
+
+func (u Usage) atLeast(other Usage) bool {
+	return u.InputTokens >= other.InputTokens &&
+		u.OutputTokens >= other.OutputTokens &&
+		u.ThinkingTokens >= other.ThinkingTokens &&
+		u.CacheReadTokens >= other.CacheReadTokens &&
+		u.TotalTokens >= other.TotalTokens
+}
+
+func (u Usage) sub(other Usage) Usage {
+	clamp := func(a, b int64) int64 {
+		if a <= b {
+			return 0
+		}
+		return a - b
+	}
+	return Usage{
+		InputTokens:     clamp(u.InputTokens, other.InputTokens),
+		OutputTokens:    clamp(u.OutputTokens, other.OutputTokens),
+		ThinkingTokens:  clamp(u.ThinkingTokens, other.ThinkingTokens),
+		CacheReadTokens: clamp(u.CacheReadTokens, other.CacheReadTokens),
+		TotalTokens:     clamp(u.TotalTokens, other.TotalTokens),
+	}
+}
+
 func cacheHitPercent(u Usage) float64 {
 	// agy CLI reports input_tokens as uncached input, separate from cache_read_tokens.
 	total := u.InputTokens + u.CacheReadTokens
@@ -938,6 +970,7 @@ func (s *Service) executeTurnHTTP(w http.ResponseWriter, r *http.Request, id str
 	cwd := sess.CWD
 	convID := sess.ConversationID
 	turnIndex := len(sess.Turns) + 1
+	priorUsage := sess.Usage
 	runCtx, cancel := context.WithTimeout(r.Context(), time.Duration(timeoutSec)*time.Second)
 	sess.Status = "running"
 	sess.cancel = cancel
@@ -960,7 +993,7 @@ func (s *Service) executeTurnHTTP(w http.ResponseWriter, r *http.Request, id str
 		}
 	}
 
-	turn, errLaunch := s.runAgyTurn(runCtx, id, cwd, convID, model, effort, mode, req.Prompt, turnIndex, streamWriter, flusher)
+	turn, errLaunch := s.runAgyTurn(runCtx, id, cwd, convID, model, effort, mode, req.Prompt, turnIndex, priorUsage, streamWriter, flusher)
 	cancel()
 
 	s.sessions.mu.Lock()
@@ -1023,6 +1056,7 @@ func (s *Service) runAgyTurn(
 	ctx context.Context,
 	sessionID, cwd, convID, model, effort, mode, prompt string,
 	turnIndex int,
+	priorUsage Usage,
 	streamWriter io.Writer,
 	flusher http.Flusher,
 ) (TurnRecord, error) {
@@ -1079,8 +1113,10 @@ func (s *Service) runAgyTurn(
 		Event          string `json:"event"`
 		ConversationID string `json:"conversation_id"`
 		StepUpdate     *struct {
+			StepIndex *int   `json:"step_index"`
 			StepType  string `json:"step_type"`
 			TextDelta string `json:"text_delta"`
+			Usage     *Usage `json:"usage"`
 		} `json:"step_update"`
 		Result *struct {
 			ConversationID  string  `json:"conversation_id"`
@@ -1105,6 +1141,10 @@ func (s *Service) runAgyTurn(
 
 	var streamedText strings.Builder
 	var gotResult bool
+	var resultUsage Usage
+	stepUsageByIndex := make(map[int]Usage)
+	var unindexedStepUsage Usage
+	var hasStepUsage bool
 	reader := bufio.NewReaderSize(stdout, 64*1024)
 	for {
 		line, errLine := reader.ReadBytes('\n')
@@ -1120,8 +1160,18 @@ func (s *Service) runAgyTurn(
 				if env.ConversationID != "" {
 					turn.ConversationID = env.ConversationID
 				}
-				if env.StepUpdate != nil && env.StepUpdate.StepType == "agent_response" && env.StepUpdate.TextDelta != "" {
-					streamedText.WriteString(env.StepUpdate.TextDelta)
+				if env.StepUpdate != nil {
+					if env.StepUpdate.StepType == "agent_response" && env.StepUpdate.TextDelta != "" {
+						streamedText.WriteString(env.StepUpdate.TextDelta)
+					}
+					if env.StepUpdate.Usage != nil && !env.StepUpdate.Usage.isZero() {
+						hasStepUsage = true
+						if env.StepUpdate.StepIndex != nil {
+							stepUsageByIndex[*env.StepUpdate.StepIndex] = *env.StepUpdate.Usage
+						} else {
+							unindexedStepUsage.add(*env.StepUpdate.Usage)
+						}
+					}
 				}
 				if env.Result != nil {
 					gotResult = true
@@ -1134,7 +1184,7 @@ func (s *Service) runAgyTurn(
 					turn.DeniedActions = env.Result.DeniedActions
 					turn.DurationSeconds = env.Result.DurationSeconds
 					turn.NumTurns = env.Result.NumTurns
-					turn.Usage = env.Result.Usage
+					resultUsage = env.Result.Usage
 				}
 			}
 		}
@@ -1143,6 +1193,34 @@ func (s *Service) runAgyTurn(
 				log.Debugf("agent login: read agy stream: %v", errLine)
 			}
 			break
+		}
+	}
+
+	// agy's result.usage is cumulative across the entire conversation, while
+	// each step_update carries only that step's token usage for the current turn.
+	var stepSum Usage
+	if hasStepUsage {
+		for _, u := range stepUsageByIndex {
+			stepSum.add(u)
+		}
+		stepSum.add(unindexedStepUsage)
+	}
+	switch {
+	case hasStepUsage && gotResult:
+		expectedCum := priorUsage
+		expectedCum.add(stepSum)
+		if resultUsage.atLeast(expectedCum) {
+			turn.Usage = resultUsage.sub(priorUsage)
+		} else {
+			turn.Usage = stepSum
+		}
+	case hasStepUsage:
+		turn.Usage = stepSum
+	case gotResult:
+		if convID != "" && !priorUsage.isZero() && resultUsage.atLeast(priorUsage) {
+			turn.Usage = resultUsage.sub(priorUsage)
+		} else {
+			turn.Usage = resultUsage
 		}
 	}
 
