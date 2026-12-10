@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/agentlogin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -547,9 +548,10 @@ func TestAgySessionExecutor_CancelOnContextAbort(t *testing.T) {
 	for range res.Chunks {
 	}
 
-	// Wait briefly via channel-safe poll for async cancel POST to hit localhost test server.
+	// Wait briefly for async cancel POST to hit localhost test server.
 	ok := false
-	for range 100 {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
 		helper.mu.Lock()
 		n := len(helper.cancelCalls)
 		helper.mu.Unlock()
@@ -557,11 +559,7 @@ func TestAgySessionExecutor_CancelOnContextAbort(t *testing.T) {
 			ok = true
 			break
 		}
-		// Yield to scheduler without long sleeps.
-		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/agy/sessions", nil)
-		if r, err := srv.Client().Do(req); err == nil {
-			_ = r.Body.Close()
-		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if !ok {
 		t.Fatalf("expected POST /agy/sessions/{id}/cancel after client abort")
@@ -672,9 +670,10 @@ func TestAgySessionExecutor_DeletesReplacedAndEphemeralCompactionSessions(t *tes
 		t.Fatalf("clear turn failed: %v", err)
 	}
 
-	// Poll briefly for async DELETE calls on sess_2 (ephemeral) and sess_1 (replaced).
+	// Wait briefly for async DELETE calls on sess_2 (ephemeral) and sess_1 (replaced).
 	gotDeleted := map[string]bool{}
-	for range 100 {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
 		helper.mu.Lock()
 		for _, id := range helper.deleteCalls {
 			gotDeleted[id] = true
@@ -683,10 +682,7 @@ func TestAgySessionExecutor_DeletesReplacedAndEphemeralCompactionSessions(t *tes
 		if gotDeleted["sess_1"] && gotDeleted["sess_2"] {
 			break
 		}
-		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/agy/sessions", nil)
-		if r, err := srv.Client().Do(req); err == nil {
-			_ = r.Body.Close()
-		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if !gotDeleted["sess_1"] || !gotDeleted["sess_2"] {
 		t.Fatalf("expected DELETE for replaced sess_1 and ephemeral sess_2, got: %+v", gotDeleted)

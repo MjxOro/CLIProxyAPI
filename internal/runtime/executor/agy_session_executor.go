@@ -443,6 +443,9 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 			case <-ctx.Done():
 				e.cancelSessionAsync(client, baseURL, activeSessionID)
 			case <-cancelStop:
+				if ctx.Err() != nil {
+					e.cancelSessionAsync(client, baseURL, activeSessionID)
+				}
 			}
 		}()
 
@@ -828,6 +831,9 @@ func (e *AgySessionExecutor) runNonStreamTurn(ctx context.Context, client *http.
 		case <-ctx.Done():
 			e.cancelSessionAsync(client, baseURL, sessionID)
 		case <-cancelStop:
+			if ctx.Err() != nil {
+				e.cancelSessionAsync(client, baseURL, sessionID)
+			}
 		}
 	}()
 
