@@ -478,3 +478,142 @@ func TestAgyBusyGuardAndCancel(t *testing.T) {
 		t.Fatal("cancelled turn did not finish in time")
 	}
 }
+
+func TestAgyTurnLastStepUsageTracksFinalStepContext(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "agy")
+	script := `#!/bin/sh
+printf '{"event":"init","conversation_id":"conv-multi","init":{"model":"gemini-4-neon"}}\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"conv-multi","step_index":0,"state":"DONE","step_type":"tool_call","usage":{"input_tokens":40000,"output_tokens":500,"thinking_tokens":100,"cache_read_tokens":80000,"total_tokens":40500}}}\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"conv-multi","step_index":1,"state":"DONE","step_type":"tool_call","usage":{"input_tokens":50000,"output_tokens":600,"thinking_tokens":150,"cache_read_tokens":90000,"total_tokens":50600}}}\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"conv-multi","step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"done","usage":{"input_tokens":15000,"output_tokens":400,"thinking_tokens":50,"cache_read_tokens":125000,"total_tokens":15400}}}\n'
+printf '{"event":"result","result":{"conversation_id":"conv-multi","status":"SUCCESS","response":"done","duration_seconds":1.2,"num_turns":3,"usage":{"input_tokens":105000,"output_tokens":1500,"thinking_tokens":300,"cache_read_tokens":295000,"total_tokens":106500}}}\n'
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Agy:           bin,
+		StateDir:      filepath.Join(dir, "state"),
+		AllowedRoots:  []string{dir},
+		PruneInterval: time.Hour,
+	})
+	t.Cleanup(svc.Close)
+	ts := httptest.NewServer(svc.Handler())
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Post(ts.URL+"/agy/sessions", "application/json", strings.NewReader(`{"model":"gemini-4-neon","prompt":"multi-step"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body struct {
+		Turn TurnRecord `json:"turn"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	// Cumulative turn usage sums every internal step for hubstats/cost accounting.
+	if body.Turn.Usage.InputTokens != 105000 || body.Turn.Usage.CacheReadTokens != 295000 {
+		t.Fatalf("cumulative Turn.Usage = %+v, want input=105000 cache=295000", body.Turn.Usage)
+	}
+	// LastStepUsage carries the final single-call context occupancy.
+	if body.Turn.LastStepUsage.InputTokens != 15000 || body.Turn.LastStepUsage.CacheReadTokens != 125000 || body.Turn.LastStepUsage.OutputTokens != 400 {
+		t.Fatalf("Turn.LastStepUsage = %+v, want input=15000 cache=125000 out=400", body.Turn.LastStepUsage)
+	}
+}
+
+func TestAgySessionPruneTTLMaxAndDedupe(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	svc := New(Config{
+		Agy:                filepath.Join(dir, "agy"),
+		StateDir:           stateDir,
+		AllowedRoots:       []string{dir},
+		HubSessionIdleTTL:  time.Hour,
+		SessionIdleTTL:     24 * time.Hour,
+		MaxIdleHubSessions: 2,
+		PruneInterval:      time.Hour,
+	})
+	t.Cleanup(svc.Close)
+	ts := httptest.NewServer(svc.Handler())
+	t.Cleanup(ts.Close)
+
+	now := time.Now().UTC()
+	wsOld, err := createManagedWorkspace(stateDir, "oldhub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsCap, err := createManagedWorkspace(stateDir, "caphub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsOrphan, err := createManagedWorkspace(stateDir, "orphan")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc.sessions.mu.Lock()
+	svc.sessions.sessions["oldhub"] = &agySession{SessionDetail: SessionDetail{SessionSummary: SessionSummary{
+		ID: "oldhub", Title: "hub-sess:expired", Status: "idle", WorkspaceKind: "managed", CWD: wsOld,
+		UpdatedAt: now.Add(-2 * time.Hour).Format(time.RFC3339),
+	}}}
+	svc.sessions.sessions["caphub"] = &agySession{SessionDetail: SessionDetail{SessionSummary: SessionSummary{
+		ID: "caphub", Title: "hub-sess:cap1", Status: "idle", WorkspaceKind: "managed", CWD: wsCap,
+		UpdatedAt: now.Add(-30 * time.Minute).Format(time.RFC3339),
+	}}}
+	svc.sessions.sessions["keep1"] = &agySession{SessionDetail: SessionDetail{SessionSummary: SessionSummary{
+		ID: "keep1", Title: "hub-sess:keep1", Status: "idle",
+		UpdatedAt: now.Add(-10 * time.Minute).Format(time.RFC3339),
+	}}}
+	svc.sessions.sessions["keep2"] = &agySession{SessionDetail: SessionDetail{SessionSummary: SessionSummary{
+		ID: "keep2", Title: "hub-sess:keep2", Status: "idle",
+		UpdatedAt: now.Add(-5 * time.Minute).Format(time.RFC3339),
+	}}}
+	svc.sessions.sessions["running1"] = &agySession{SessionDetail: SessionDetail{SessionSummary: SessionSummary{
+		ID: "running1", Title: "hub-sess:running", Status: "running",
+		UpdatedAt: now.Add(-48 * time.Hour).Format(time.RFC3339),
+	}}}
+	svc.sessions.sessions["manual1"] = &agySession{SessionDetail: SessionDetail{SessionSummary: SessionSummary{
+		ID: "manual1", Title: "my-named-session", Status: "idle",
+		UpdatedAt: now.Add(-3 * time.Hour).Format(time.RFC3339),
+	}}}
+	svc.sessions.mu.Unlock()
+
+	pruneResp, err := http.Post(ts.URL+"/agy/sessions/prune", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pruneResp.Body.Close() }()
+	var pruneOut struct {
+		Pruned    int `json:"pruned"`
+		Remaining int `json:"remaining"`
+	}
+	if err := json.NewDecoder(pruneResp.Body).Decode(&pruneOut); err != nil {
+		t.Fatal(err)
+	}
+	if pruneOut.Pruned != 2 || pruneOut.Remaining != 4 {
+		t.Fatalf("prune result = %+v, want pruned=2 remaining=4", pruneOut)
+	}
+	for _, gone := range []string{wsOld, wsCap, wsOrphan} {
+		if _, errStat := os.Stat(gone); !os.IsNotExist(errStat) {
+			t.Fatalf("workspace %s should have been removed", gone)
+		}
+	}
+
+	// Creating a new session with the same hub-sess:* title replaces the older idle duplicate.
+	createResp, err := http.Post(ts.URL+"/agy/sessions", "application/json", strings.NewReader(`{"title":"hub-sess:keep1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = createResp.Body.Close()
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create duplicate title status = %d", createResp.StatusCode)
+	}
+	svc.sessions.mu.Lock()
+	_, oldStillThere := svc.sessions.sessions["keep1"]
+	svc.sessions.mu.Unlock()
+	if oldStillThere {
+		t.Fatalf("older idle duplicate session keep1 should have been replaced")
+	}
+}
