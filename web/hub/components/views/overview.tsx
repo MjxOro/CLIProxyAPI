@@ -76,7 +76,7 @@ export function OverviewView() {
       ) : null}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Tile label="Subscriptions" value={String(hub.accounts.length + hub.geminiKeys.length)} sub={`${healthy} healthy`} />
+        <Tile label="Subscriptions" value={String(hub.accounts.length + hub.geminiKeys.length + hub.metaKeys.length)} sub={`${healthy} healthy`} />
         <Tile label="Requests" value={compact(requests)} sub={failures ? `${compact(failures)} failed` : "no failures"} />
         <Tile label="Input / output tokens" value={`${compact(input)} / ${compact(output)}`} />
         <Tile label="Cache read / write" value={`${compact(read)} / ${compact(write)}`} sub={`${percent(read, read + write + input)} hit`} />
@@ -84,10 +84,10 @@ export function OverviewView() {
       <p className="mt-1 text-xs text-muted">Totals since tracking started. API keys: {hub.machines.length}.</p>
 
       <SectionTitle>Quota</SectionTitle>
-      {hub.accounts.length + hub.geminiKeys.length === 0 ? (
+      {hub.accounts.length + hub.geminiKeys.length + hub.metaKeys.length === 0 ? (
         <Empty title="No subscriptions yet">Add one under Subscriptions.</Empty>
       ) : (
-        <QuotaMatrix accounts={hub.accounts} geminiKeys={hub.geminiKeys} now={now} />
+        <QuotaMatrix accounts={hub.accounts} geminiKeys={hub.geminiKeys} metaKeys={hub.metaKeys} now={now} />
       )}
     </>
   );
