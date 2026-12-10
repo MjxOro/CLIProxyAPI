@@ -30,7 +30,7 @@ func callGeminiKeyHandler(t *testing.T, handler gin.HandlerFunc, method, body, i
 func TestHubGeminiKeysAddPersistAndRemove(t *testing.T) {
 	configFile := writeTestConfigFile(t)
 	h := &Handler{cfg: &config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{"client-key"}}}, configFilePath: configFile}
-	const key = "AIzaSyTestGeminiKey0123456789abcdefghij"
+	const key = "test-gemini-key-placeholder-0001"
 
 	rec := callGeminiKeyHandler(t, h.AddHubGeminiKey, http.MethodPost, `{"key":"  `+key+`  "}`, "")
 	if rec.Code != http.StatusCreated {
@@ -62,7 +62,7 @@ func TestHubGeminiKeysAddPersistAndRemove(t *testing.T) {
 	if rec = callGeminiKeyHandler(t, h.AddHubGeminiKey, http.MethodPost, `{"key":"`+key+`"}`, ""); rec.Code != http.StatusConflict {
 		t.Fatalf("duplicate status = %d", rec.Code)
 	}
-	for _, bad := range []string{"", "short", "AIzaSy with spaces inside the key"} {
+	for _, bad := range []string{"", "short", "test gemini key with spaces inside"} {
 		if rec = callGeminiKeyHandler(t, h.AddHubGeminiKey, http.MethodPost, `{"key":"`+bad+`"}`, ""); rec.Code != http.StatusBadRequest {
 			t.Fatalf("key %q status = %d", bad, rec.Code)
 		}
