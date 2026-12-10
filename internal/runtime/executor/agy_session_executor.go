@@ -216,6 +216,7 @@ type agyPreparedRequest struct {
 	cwd            string
 	clientSession  string
 	titleTag       string
+	ephemeral      bool
 	translated     []byte
 	from           sdktranslator.Format
 	to             sdktranslator.Format
@@ -283,6 +284,7 @@ func (e *AgySessionExecutor) prepareRequest(ctx context.Context, req cliproxyexe
 	cwd := extractAgyCWD(opts.Headers, messages)
 	clientSession := resolveAgySessionKey(ctx, messages, cwd)
 	titleTag := agySessionTitleTag(clientSession)
+	ephemeral := isEphemeralAgyRequest(messages)
 
 	return &agyPreparedRequest{
 		baseModel:      baseModel,
@@ -291,6 +293,7 @@ func (e *AgySessionExecutor) prepareRequest(ctx context.Context, req cliproxyexe
 		cwd:            cwd,
 		clientSession:  clientSession,
 		titleTag:       titleTag,
+		ephemeral:      ephemeral,
 		translated:     translated,
 		from:           from,
 		to:             to,
@@ -323,6 +326,11 @@ func (e *AgySessionExecutor) Execute(ctx context.Context, auth *cliproxyauth.Aut
 		err = errSession
 		return resp, err
 	}
+	defer func() {
+		if prepared.ephemeral && sessionID != "" {
+			go e.deleteSessionAsync(client, baseURL, sessionID)
+		}
+	}()
 
 	prompt := buildAgyPrompt(prepared, reused)
 	turn, statusCode, errTurn := e.runNonStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt)
@@ -342,9 +350,12 @@ func (e *AgySessionExecutor) Execute(ctx context.Context, auth *cliproxyauth.Aut
 		return resp, err
 	}
 
-	e.recordTurnSuccess(prepared.clientSession, sessionID)
+	if !prepared.ephemeral {
+		e.recordTurnSuccess(prepared.clientSession, sessionID)
+	}
 
-	openAIBody := buildAgyOpenAICompletionJSON(req.Model, turn.Response, turn.Usage)
+	clientUsage := selectClientReportedUsage(turn.Usage, turn.LastStepUsage)
+	openAIBody := buildAgyOpenAICompletionJSON(req.Model, turn.Response, clientUsage)
 	var param any
 	out := sdktranslator.TranslateNonStream(ctx, prepared.to, prepared.responseFormat, req.Model, helps.ApplyPatchOriginalRequest(req, opts), prepared.translated, openAIBody, &param)
 	if helps.ApplyPatchTranslationError(param) != nil || len(out) == 0 {
@@ -352,7 +363,8 @@ func (e *AgySessionExecutor) Execute(ctx context.Context, auth *cliproxyauth.Aut
 		return cliproxyexecutor.Response{}, err
 	}
 
-	reporter.Publish(ctx, helps.ParseOpenAIUsage(openAIBody))
+	hubUsageBody := buildAgyOpenAICompletionJSON(req.Model, "", turn.Usage)
+	reporter.Publish(ctx, helps.ParseOpenAIUsage(hubUsageBody))
 	if prepared.responseFormat == sdktranslator.FormatOpenAIResponse {
 		out = helps.EnsureResponsesUsageDetails(out)
 	}
@@ -400,6 +412,9 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 		}
 	}
 	if errOpen != nil {
+		if prepared.ephemeral && sessionID != "" {
+			go e.deleteSessionAsync(client, baseURL, sessionID)
+		}
 		err = errOpen
 		return nil, err
 	}
@@ -410,6 +425,11 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 
 	go func() {
 		defer close(out)
+		defer func() {
+			if prepared.ephemeral && activeSessionID != "" {
+				e.deleteSessionAsync(client, baseURL, activeSessionID)
+			}
+		}()
 		defer func() {
 			if errClose := httpResp.Body.Close(); errClose != nil {
 				log.Debugf("agy session executor: close stream body: %v", errClose)
@@ -423,6 +443,9 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 			case <-ctx.Done():
 				e.cancelSessionAsync(client, baseURL, activeSessionID)
 			case <-cancelStop:
+				if ctx.Err() != nil {
+					e.cancelSessionAsync(client, baseURL, activeSessionID)
+				}
 			}
 		}()
 
@@ -432,6 +455,9 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 		emittedText := false
 		sentFinish := false
 		var finalUsage agentlogin.Usage
+		var lastStepUsage agentlogin.Usage
+		lastStepIndex := -1
+		hasLastStepIndex := false
 		var streamErr error
 
 		emitOpenAIFrame := func(payload []byte) bool {
@@ -471,8 +497,10 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 			Event      string `json:"event"`
 			Error      string `json:"error"`
 			StepUpdate *struct {
-				StepType  string `json:"step_type"`
-				TextDelta string `json:"text_delta"`
+				StepIndex *int              `json:"step_index"`
+				StepType  string            `json:"step_type"`
+				TextDelta string            `json:"text_delta"`
+				Usage     *agentlogin.Usage `json:"usage"`
 			} `json:"step_update"`
 			Result *struct {
 				Status   string           `json:"status"`
@@ -493,18 +521,32 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 					if json.Unmarshal(trimmed, &ev) == nil {
 						switch ev.Event {
 						case "step_update":
-							if ev.StepUpdate != nil && ev.StepUpdate.TextDelta != "" {
-								switch strings.ToLower(strings.TrimSpace(ev.StepUpdate.StepType)) {
-								case "agent_response":
-									emittedText = true
-									chunk := buildAgyOpenAIChunkJSON(completionID, created, req.Model, ev.StepUpdate.TextDelta, "", "", nil)
-									if !emitOpenAIFrame(chunk) {
-										return
+							if ev.StepUpdate != nil {
+								if ev.StepUpdate.Usage != nil && (ev.StepUpdate.Usage.InputTokens > 0 || ev.StepUpdate.Usage.CacheReadTokens > 0 || ev.StepUpdate.Usage.OutputTokens > 0) {
+									if ev.StepUpdate.StepIndex != nil {
+										idx := *ev.StepUpdate.StepIndex
+										if !hasLastStepIndex || idx >= lastStepIndex {
+											lastStepIndex = idx
+											hasLastStepIndex = true
+											lastStepUsage = *ev.StepUpdate.Usage
+										}
+									} else if !hasLastStepIndex {
+										lastStepUsage = *ev.StepUpdate.Usage
 									}
-								case "thinking", "thought", "agent_thought", "reasoning":
-									chunk := buildAgyOpenAIChunkJSON(completionID, created, req.Model, "", ev.StepUpdate.TextDelta, "", nil)
-									if !emitOpenAIFrame(chunk) {
-										return
+								}
+								if ev.StepUpdate.TextDelta != "" {
+									switch strings.ToLower(strings.TrimSpace(ev.StepUpdate.StepType)) {
+									case "agent_response":
+										emittedText = true
+										chunk := buildAgyOpenAIChunkJSON(completionID, created, req.Model, ev.StepUpdate.TextDelta, "", "", nil)
+										if !emitOpenAIFrame(chunk) {
+											return
+										}
+									case "thinking", "thought", "agent_thought", "reasoning":
+										chunk := buildAgyOpenAIChunkJSON(completionID, created, req.Model, "", ev.StepUpdate.TextDelta, "", nil)
+										if !emitOpenAIFrame(chunk) {
+											return
+										}
 									}
 								}
 							}
@@ -517,6 +559,9 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 						case "turn_complete":
 							if ev.Turn != nil {
 								finalUsage = ev.Turn.Usage
+								if ev.Turn.LastStepUsage.InputTokens > 0 || ev.Turn.LastStepUsage.CacheReadTokens > 0 {
+									lastStepUsage = ev.Turn.LastStepUsage
+								}
 								if strings.EqualFold(ev.Turn.Status, "ERROR") || strings.EqualFold(ev.Turn.Status, "CANCELLED") {
 									msg := strings.TrimSpace(ev.Turn.Error)
 									if msg == "" {
@@ -532,7 +577,8 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 										return
 									}
 								}
-								finishChunk := buildAgyOpenAIChunkJSON(completionID, created, req.Model, "", "", "stop", &finalUsage)
+								clientUsage := selectClientReportedUsage(finalUsage, lastStepUsage)
+								finishChunk := buildAgyOpenAIChunkJSON(completionID, created, req.Model, "", "", "stop", &clientUsage)
 								if !emitOpenAIFrame(finishChunk) {
 									return
 								}
@@ -570,7 +616,8 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 		}
 
 		if !sentFinish {
-			finishChunk := buildAgyOpenAIChunkJSON(completionID, created, req.Model, "", "", "stop", &finalUsage)
+			clientUsage := selectClientReportedUsage(finalUsage, lastStepUsage)
+			finishChunk := buildAgyOpenAIChunkJSON(completionID, created, req.Model, "", "", "stop", &clientUsage)
 			if !emitOpenAIFrame(finishChunk) {
 				return
 			}
@@ -579,7 +626,9 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 			}
 		}
 
-		e.recordTurnSuccess(prepared.clientSession, activeSessionID)
+		if !prepared.ephemeral {
+			e.recordTurnSuccess(prepared.clientSession, activeSessionID)
+		}
 		usagePayload := buildAgyOpenAICompletionJSON(req.Model, "", finalUsage)
 		reporter.Publish(ctx, helps.ParseOpenAIUsage(usagePayload))
 	}()
@@ -589,6 +638,9 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 }
 
 func (e *AgySessionExecutor) ensureSession(ctx context.Context, client *http.Client, baseURL string, prepared *agyPreparedRequest) (string, bool, error) {
+	if prepared.ephemeral {
+		return e.createSession(ctx, client, baseURL, prepared, false)
+	}
 	hasPriorAssistant := prepared.lastAssistant >= 0
 
 	e.mu.Lock()
@@ -604,8 +656,10 @@ func (e *AgySessionExecutor) ensureSession(ctx context.Context, client *http.Cli
 	if boundID != "" {
 		if !hasPriorAssistant && boundTurns > 0 {
 			// Client started a brand-new conversation (no prior assistant turn) under the same
-			// session header (e.g. /clear). Start a fresh agy session rather than mixing history.
+			// session header (e.g. /clear or compaction). Delete the superseded agy session and
+			// start a fresh one rather than mixing history or leaving orphans on disk.
 			e.dropBinding(prepared.clientSession, boundID)
+			go e.deleteSessionAsync(client, baseURL, boundID)
 		} else {
 			return boundID, true, nil
 		}
@@ -632,12 +686,20 @@ func (e *AgySessionExecutor) ensureSession(ctx context.Context, client *http.Cli
 }
 
 func (e *AgySessionExecutor) createAndBindSession(ctx context.Context, client *http.Client, baseURL string, prepared *agyPreparedRequest) (string, bool, error) {
-	id, status, errMsg, errCreate := e.postCreateSession(ctx, client, baseURL, prepared.titleTag, prepared.nativeModel, prepared.effort, prepared.cwd)
+	return e.createSession(ctx, client, baseURL, prepared, true)
+}
+
+func (e *AgySessionExecutor) createSession(ctx context.Context, client *http.Client, baseURL string, prepared *agyPreparedRequest, bind bool) (string, bool, error) {
+	title := prepared.titleTag
+	if prepared.ephemeral {
+		title = agySessionTitlePref + "ephemeral"
+	}
+	id, status, errMsg, errCreate := e.postCreateSession(ctx, client, baseURL, title, prepared.nativeModel, prepared.effort, prepared.cwd)
 	if errCreate != nil && status == http.StatusBadRequest && prepared.cwd != "" {
 		// Remote machine cwd doesn't exist on the hub host (or is outside allowed roots):
 		// transparently fall back to a managed scratch workspace on the hub host.
 		log.Debugf("agy session executor: host cwd %q rejected (%s); falling back to managed workspace", prepared.cwd, errMsg)
-		id, status, errMsg, errCreate = e.postCreateSession(ctx, client, baseURL, prepared.titleTag, prepared.nativeModel, prepared.effort, "")
+		id, status, errMsg, errCreate = e.postCreateSession(ctx, client, baseURL, title, prepared.nativeModel, prepared.effort, "")
 	}
 	if errCreate != nil {
 		if status == 0 {
@@ -649,14 +711,16 @@ func (e *AgySessionExecutor) createAndBindSession(ctx context.Context, client *h
 		return "", false, statusErr{code: status, msg: "agy session create: " + errMsg}
 	}
 
-	e.mu.Lock()
-	e.bindings[prepared.clientSession] = &agySessionBinding{
-		sessionID: id,
-		cwd:       prepared.cwd,
-		turns:     0,
-		lastUsed:  time.Now(),
+	if bind {
+		e.mu.Lock()
+		e.bindings[prepared.clientSession] = &agySessionBinding{
+			sessionID: id,
+			cwd:       prepared.cwd,
+			turns:     0,
+			lastUsed:  time.Now(),
+		}
+		e.mu.Unlock()
 	}
-	e.mu.Unlock()
 	return id, false, nil
 }
 
@@ -767,6 +831,9 @@ func (e *AgySessionExecutor) runNonStreamTurn(ctx context.Context, client *http.
 		case <-ctx.Done():
 			e.cancelSessionAsync(client, baseURL, sessionID)
 		case <-cancelStop:
+			if ctx.Err() != nil {
+				e.cancelSessionAsync(client, baseURL, sessionID)
+			}
 		}
 	}()
 
@@ -851,6 +918,26 @@ func (e *AgySessionExecutor) cancelSessionAsync(client *http.Client, baseURL, se
 	}
 	if errClose := resp.Body.Close(); errClose != nil {
 		log.Debugf("agy session executor: close cancel response: %v", errClose)
+	}
+}
+
+func (e *AgySessionExecutor) deleteSessionAsync(client *http.Client, baseURL, sessionID string) {
+	if client == nil || sessionID == "" {
+		return
+	}
+	delCtx, cancel := context.WithTimeout(context.Background(), agyCancelTimeout)
+	defer cancel()
+	req, errReq := http.NewRequestWithContext(delCtx, http.MethodDelete, baseURL+"/agy/sessions/"+url.PathEscape(sessionID), nil)
+	if errReq != nil {
+		return
+	}
+	resp, errDo := client.Do(req)
+	if errDo != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if errClose := resp.Body.Close(); errClose != nil {
+		log.Debugf("agy session executor: close delete response: %v", errClose)
 	}
 }
 
@@ -1065,6 +1152,51 @@ func resolveAgySessionKey(ctx context.Context, messages []agyChatMessage, cwd st
 func agySessionTitleTag(sessionKey string) string {
 	sum := sha256.Sum256([]byte(sessionKey))
 	return agySessionTitlePref + hex.EncodeToString(sum[:])[:16]
+}
+
+// isEphemeralAgyRequest detects one-shot harness maintenance calls (such as OMP
+// compaction/handoff summary turns) that should not create a retained persistent agy session.
+func isEphemeralAgyRequest(messages []agyChatMessage) bool {
+	var lastUser string
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].role == "user" && strings.TrimSpace(messages[i].text) != "" {
+			lastUser = messages[i].text
+			break
+		}
+	}
+	if lastUser == "" {
+		return false
+	}
+	if strings.Contains(lastUser, "Additional focus: Threshold-triggered maintenance:") {
+		return true
+	}
+	if strings.Contains(lastUser, "</output>") &&
+		strings.Contains(lastUser, "## Key Decisions") &&
+		strings.Contains(lastUser, "## Next Steps") {
+		return true
+	}
+	return false
+}
+
+// selectClientReportedUsage chooses the token usage reported back to API clients (OMP, Claude Code).
+// A single agy turn can execute many internal tool-call steps, so turnUsage is the cumulative sum
+// across every step (accurate for hub billing/stats, but inflated for a client's context window
+// meter). Reporting lastStepUsage reflects the true context window occupancy at the end of the turn.
+func selectClientReportedUsage(turnUsage, lastStepUsage agentlogin.Usage) agentlogin.Usage {
+	if lastStepUsage.InputTokens <= 0 && lastStepUsage.CacheReadTokens <= 0 {
+		return turnUsage
+	}
+	out := lastStepUsage
+	if out.OutputTokens <= 0 {
+		out.OutputTokens = turnUsage.OutputTokens
+	}
+	if out.ThinkingTokens <= 0 {
+		out.ThinkingTokens = turnUsage.ThinkingTokens
+	}
+	if out.TotalTokens <= 0 {
+		out.TotalTokens = out.InputTokens + out.CacheReadTokens + out.OutputTokens
+	}
+	return out
 }
 
 // buildAgyPrompt builds the prompt sent to agy:

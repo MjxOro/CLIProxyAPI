@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/agentlogin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -24,10 +25,13 @@ type fakeAgyHelper struct {
 	createCalls     []map[string]any
 	turnCalls       []map[string]any
 	cancelCalls     []string
+	deleteCalls     []string
 	sessions        map[string]agentlogin.SessionSummary
 	nextID          int
 	rejectHostCWD   bool
 	failTurn404Once bool
+	customUsage     *agentlogin.Usage
+	customLastStep  *agentlogin.Usage
 	streamWaitCh    chan struct{}
 	streamStartedCh chan struct{}
 }
@@ -118,12 +122,22 @@ func newFakeAgyHelper(t *testing.T) (*fakeAgyHelper, *httptest.Server) {
 			CacheReadTokens: 9500,
 			TotalTokens:     10120,
 		}
+		var lastStep agentlogin.Usage
+		f.mu.Lock()
+		if f.customUsage != nil {
+			usage = *f.customUsage
+		}
+		if f.customLastStep != nil {
+			lastStep = *f.customLastStep
+		}
+		f.mu.Unlock()
 		turn := agentlogin.TurnRecord{
-			Index:    sess.TurnsCount,
-			Prompt:   prompt,
-			Response: reply,
-			Status:   "SUCCESS",
-			Usage:    usage,
+			Index:         sess.TurnsCount,
+			Prompt:        prompt,
+			Response:      reply,
+			Status:        "SUCCESS",
+			Usage:         usage,
+			LastStepUsage: lastStep,
 		}
 
 		if !stream {
@@ -187,6 +201,14 @@ func newFakeAgyHelper(t *testing.T) (*fakeAgyHelper, *httptest.Server) {
 		f.cancelCalls = append(f.cancelCalls, id)
 		f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": id, "cancelled": true})
+	})
+	mux.HandleFunc("DELETE /agy/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		f.mu.Lock()
+		f.deleteCalls = append(f.deleteCalls, id)
+		delete(f.sessions, id)
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"deleted": true, "session_id": id})
 	})
 
 	srv := httptest.NewServer(mux)
@@ -526,9 +548,10 @@ func TestAgySessionExecutor_CancelOnContextAbort(t *testing.T) {
 	for range res.Chunks {
 	}
 
-	// Wait briefly via channel-safe poll for async cancel POST to hit localhost test server.
+	// Wait briefly for async cancel POST to hit localhost test server.
 	ok := false
-	for range 100 {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
 		helper.mu.Lock()
 		n := len(helper.cancelCalls)
 		helper.mu.Unlock()
@@ -536,13 +559,132 @@ func TestAgySessionExecutor_CancelOnContextAbort(t *testing.T) {
 			ok = true
 			break
 		}
-		// Yield to scheduler without long sleeps.
-		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/agy/sessions", nil)
-		if r, err := srv.Client().Do(req); err == nil {
-			_ = r.Body.Close()
-		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if !ok {
 		t.Fatalf("expected POST /agy/sessions/{id}/cancel after client abort")
+	}
+}
+
+func TestAgySessionExecutor_ReportsLastStepContextUsageInsteadOfCumulativeSum(t *testing.T) {
+	helper, srv := newFakeAgyHelper(t)
+	helper.customUsage = &agentlogin.Usage{
+		InputTokens:     160000,
+		OutputTokens:    28000,
+		ThinkingTokens:  12000,
+		CacheReadTokens: 2550000,
+		TotalTokens:     188000,
+	}
+	helper.customLastStep = &agentlogin.Usage{
+		InputTokens:     12000,
+		OutputTokens:    1500,
+		ThinkingTokens:  300,
+		CacheReadTokens: 128000,
+		TotalTokens:     13500,
+	}
+
+	exec := newTestAgyExecutor(srv, &config.Config{})
+	auth := &cliproxyauth.Auth{ID: AgyHostAuthID, Provider: AgyHostProvider}
+
+	// Non-streaming Claude Messages response must report last-step context size (12k + 128k),
+	// not the 2.71M cumulative multi-step sum.
+	body := []byte(`{"model":"agy/gemini-4-neon","max_tokens":256,"messages":[{"role":"user","content":"Check repo"}]}`)
+	resp, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+		Model:   "agy/gemini-4-neon",
+		Payload: body,
+	}, cliproxyexecutor.Options{
+		SourceFormat:    sdktranslator.FormatClaude,
+		OriginalRequest: body,
+		Headers:         http.Header{"X-Session-ID": []string{"ctx-usage-sess"}},
+	})
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	inTok := gjson.GetBytes(resp.Payload, "usage.input_tokens").Int()
+	cacheTok := gjson.GetBytes(resp.Payload, "usage.cache_read_input_tokens").Int()
+	outTok := gjson.GetBytes(resp.Payload, "usage.output_tokens").Int()
+	if inTok != 12000 || cacheTok != 128000 || outTok != 1500 {
+		t.Fatalf("non-stream Claude usage = in:%d cache:%d out:%d, want 12000/128000/1500; payload=%s", inTok, cacheTok, outTok, resp.Payload)
+	}
+
+	// Streaming OpenAI response must likewise report prompt_tokens = 140000, cached_tokens = 128000.
+	streamBody := []byte(`{"model":"agy/gemini-4-neon","stream":true,"messages":[{"role":"user","content":"Check repo"}]}`)
+	res, errStream := exec.ExecuteStream(context.Background(), auth, cliproxyexecutor.Request{
+		Model:   "agy/gemini-4-neon",
+		Payload: streamBody,
+	}, cliproxyexecutor.Options{
+		SourceFormat:    sdktranslator.FormatOpenAI,
+		OriginalRequest: streamBody,
+		Stream:          true,
+		Headers:         http.Header{"X-Session-ID": []string{"ctx-usage-stream"}},
+	})
+	if errStream != nil {
+		t.Fatalf("ExecuteStream failed: %v", errStream)
+	}
+	var combined strings.Builder
+	for chunk := range res.Chunks {
+		if chunk.Err != nil {
+			t.Fatalf("unexpected stream error: %v", chunk.Err)
+		}
+		combined.Write(chunk.Payload)
+		combined.WriteByte('\n')
+	}
+	if !strings.Contains(combined.String(), `"prompt_tokens":140000`) || !strings.Contains(combined.String(), `"cached_tokens":128000`) {
+		t.Fatalf("stream usage did not use last-step context window:\n%s", combined.String())
+	}
+}
+
+func TestAgySessionExecutor_DeletesReplacedAndEphemeralCompactionSessions(t *testing.T) {
+	helper, srv := newFakeAgyHelper(t)
+	exec := newTestAgyExecutor(srv, &config.Config{})
+	auth := &cliproxyauth.Auth{ID: AgyHostAuthID, Provider: AgyHostProvider}
+	headers := http.Header{"X-Session-ID": []string{"cleanup-sess"}}
+
+	// Turn 1 binds sess_1.
+	body1 := []byte(`{"model":"agy/gemini-4-neon","messages":[{"role":"user","content":"First"}]}`)
+	if _, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+		Model: "agy/gemini-4-neon", Payload: body1,
+	}, cliproxyexecutor.Options{
+		SourceFormat: sdktranslator.FormatOpenAI, OriginalRequest: body1, Headers: headers,
+	}); err != nil {
+		t.Fatalf("turn 1 failed: %v", err)
+	}
+
+	// Compaction / handoff maintenance turn should be ephemeral and auto-deleted without disturbing sess_1.
+	compactBody := []byte(`{"model":"agy/gemini-4-neon","messages":[{"role":"user","content":"Context replaced. The <handoff> below...\n## Key Decisions\n## Next Steps\n</output>\n<instruction>\nAdditional focus: Threshold-triggered maintenance: preserve state.\n</instruction>"}]}`)
+	if _, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+		Model: "agy/gemini-4-neon", Payload: compactBody,
+	}, cliproxyexecutor.Options{
+		SourceFormat: sdktranslator.FormatOpenAI, OriginalRequest: compactBody, Headers: headers,
+	}); err != nil {
+		t.Fatalf("compaction turn failed: %v", err)
+	}
+
+	// /clear (no prior assistant turn) under the same session header replaces and deletes sess_1.
+	bodyClear := []byte(`{"model":"agy/gemini-4-neon","messages":[{"role":"user","content":"Fresh topic"}]}`)
+	if _, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+		Model: "agy/gemini-4-neon", Payload: bodyClear,
+	}, cliproxyexecutor.Options{
+		SourceFormat: sdktranslator.FormatOpenAI, OriginalRequest: bodyClear, Headers: headers,
+	}); err != nil {
+		t.Fatalf("clear turn failed: %v", err)
+	}
+
+	// Wait briefly for async DELETE calls on sess_2 (ephemeral) and sess_1 (replaced).
+	gotDeleted := map[string]bool{}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		helper.mu.Lock()
+		for _, id := range helper.deleteCalls {
+			gotDeleted[id] = true
+		}
+		helper.mu.Unlock()
+		if gotDeleted["sess_1"] && gotDeleted["sess_2"] {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !gotDeleted["sess_1"] || !gotDeleted["sess_2"] {
+		t.Fatalf("expected DELETE for replaced sess_1 and ephemeral sess_2, got: %+v", gotDeleted)
 	}
 }

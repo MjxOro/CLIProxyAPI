@@ -66,6 +66,14 @@ type Config struct {
 	StateDir string
 	// AllowedRoots restricts host cwd paths accepted by POST /agy/sessions.
 	AllowedRoots []string
+	// HubSessionIdleTTL prunes idle hub-managed sessions (title "hub-sess:*") after this duration.
+	HubSessionIdleTTL time.Duration
+	// SessionIdleTTL prunes idle non-hub sessions after this duration.
+	SessionIdleTTL time.Duration
+	// MaxIdleHubSessions caps the number of retained idle hub-managed sessions.
+	MaxIdleHubSessions int
+	// PruneInterval controls how often the background session reaper runs.
+	PruneInterval time.Duration
 }
 
 func (c Config) withDefaults() Config {
@@ -83,6 +91,18 @@ func (c Config) withDefaults() Config {
 	}
 	if c.StatusTimeout <= 0 {
 		c.StatusTimeout = 30 * time.Second
+	}
+	if c.HubSessionIdleTTL <= 0 {
+		c.HubSessionIdleTTL = 24 * time.Hour
+	}
+	if c.SessionIdleTTL <= 0 {
+		c.SessionIdleTTL = 7 * 24 * time.Hour
+	}
+	if c.MaxIdleHubSessions <= 0 {
+		c.MaxIdleHubSessions = 20
+	}
+	if c.PruneInterval <= 0 {
+		c.PruneInterval = 15 * time.Minute
 	}
 	if strings.TrimSpace(c.StateDir) == "" {
 		if home, errHome := os.UserHomeDir(); errHome == nil && home != "" {

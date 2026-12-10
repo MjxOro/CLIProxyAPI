@@ -37,6 +37,7 @@ const (
 	maxSingleExtractBytes     = 20 << 20  // 20 MiB per file in workspace tar
 	maxExtractTotalBytes      = 256 << 20 // 256 MiB uncompressed guard
 	emptyGitTreeHash          = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+	hubSessionTitlePrefix     = "hub-sess:"
 )
 
 var (
@@ -173,6 +174,7 @@ type TurnRecord struct {
 	DurationSeconds float64  `json:"duration_seconds"`
 	NumTurns        int      `json:"num_turns"`
 	Usage           Usage    `json:"usage"`
+	LastStepUsage   Usage    `json:"last_step_usage,omitempty"`
 	CacheHitPercent float64  `json:"cache_hit_percent"`
 	CostUSD         float64  `json:"cost_usd"`
 	ChangedFiles    []string `json:"changed_files,omitempty"`
@@ -218,18 +220,38 @@ type modelCache struct {
 }
 
 type sessionStore struct {
-	cfg      Config
-	mu       sync.Mutex
-	sessions map[string]*agySession
+	cfg       Config
+	mu        sync.Mutex
+	sessions  map[string]*agySession
+	pruneStop chan struct{}
+	pruneOnce sync.Once
 }
 
 func newSessionStore(cfg Config) *sessionStore {
 	st := &sessionStore{
-		cfg:      cfg,
-		sessions: make(map[string]*agySession),
+		cfg:       cfg,
+		sessions:  make(map[string]*agySession),
+		pruneStop: make(chan struct{}),
 	}
 	st.load()
+	st.prune(time.Now().UTC())
+	if cfg.PruneInterval > 0 {
+		go st.reapLoop(cfg.PruneInterval)
+	}
 	return st
+}
+
+func (st *sessionStore) reapLoop(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-st.pruneStop:
+			return
+		case now := <-ticker.C:
+			st.prune(now.UTC())
+		}
+	}
 }
 
 func (st *sessionStore) stateFile() string {
@@ -308,6 +330,11 @@ func (st *sessionStore) saveLocked() {
 }
 
 func (st *sessionStore) closeAll() {
+	st.pruneOnce.Do(func() {
+		if st.pruneStop != nil {
+			close(st.pruneStop)
+		}
+	})
 	st.mu.Lock()
 	var cancels []context.CancelFunc
 	var pgids []int
@@ -342,6 +369,128 @@ func (st *sessionStore) listSummaries() []SessionSummary {
 		return out[i].ID < out[j].ID
 	})
 	return out
+}
+
+func parseSessionTimestamp(raw string) time.Time {
+	if raw == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.UTC()
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UTC()
+	}
+	return time.Time{}
+}
+
+func (st *sessionStore) managedWorkspacePrefix() string {
+	if st.cfg.StateDir == "" {
+		return ""
+	}
+	return filepath.Join(st.cfg.StateDir, "workspaces") + string(filepath.Separator)
+}
+
+func (st *sessionStore) removeManagedWorkspaces(dirs []string) {
+	prefix := st.managedWorkspacePrefix()
+	if prefix == "" {
+		return
+	}
+	for _, dir := range dirs {
+		if dir != "" && strings.HasPrefix(filepath.Clean(dir), prefix) {
+			removeDir(dir)
+		}
+	}
+}
+
+// prune removes idle sessions that exceeded their TTL or the idle hub session cap,
+// and cleans up any managed workspaces left behind. Running sessions are never pruned.
+func (st *sessionStore) prune(now time.Time) int {
+	if st == nil {
+		return 0
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	var dirsToRemove []string
+	var activeIDs map[string]struct{}
+	pruned := 0
+
+	st.mu.Lock()
+	var idleHub []*agySession
+	for id, sess := range st.sessions {
+		if sess == nil || sess.Status == "running" {
+			continue
+		}
+		isHub := strings.HasPrefix(sess.Title, hubSessionTitlePrefix)
+		ttl := st.cfg.SessionIdleTTL
+		if isHub {
+			ttl = st.cfg.HubSessionIdleTTL
+		}
+		updated := parseSessionTimestamp(sess.UpdatedAt)
+		if updated.IsZero() {
+			updated = parseSessionTimestamp(sess.CreatedAt)
+		}
+		if ttl > 0 && !updated.IsZero() && now.Sub(updated) > ttl {
+			if sess.WorkspaceKind == "managed" && sess.CWD != "" {
+				dirsToRemove = append(dirsToRemove, sess.CWD)
+			}
+			delete(st.sessions, id)
+			pruned++
+			continue
+		}
+		if isHub {
+			idleHub = append(idleHub, sess)
+		}
+	}
+
+	if st.cfg.MaxIdleHubSessions > 0 && len(idleHub) > st.cfg.MaxIdleHubSessions {
+		sort.Slice(idleHub, func(i, j int) bool {
+			if idleHub[i].UpdatedAt != idleHub[j].UpdatedAt {
+				return idleHub[i].UpdatedAt > idleHub[j].UpdatedAt
+			}
+			return idleHub[i].ID < idleHub[j].ID
+		})
+		for _, sess := range idleHub[st.cfg.MaxIdleHubSessions:] {
+			if sess.WorkspaceKind == "managed" && sess.CWD != "" {
+				dirsToRemove = append(dirsToRemove, sess.CWD)
+			}
+			delete(st.sessions, sess.ID)
+			pruned++
+		}
+	}
+
+	if pruned > 0 {
+		st.saveLocked()
+	}
+	if st.cfg.StateDir != "" {
+		activeIDs = make(map[string]struct{}, len(st.sessions))
+		for id := range st.sessions {
+			activeIDs[id] = struct{}{}
+		}
+	}
+	st.mu.Unlock()
+
+	st.removeManagedWorkspaces(dirsToRemove)
+
+	if st.cfg.StateDir != "" {
+		wsRoot := filepath.Join(st.cfg.StateDir, "workspaces")
+		if entries, errRead := os.ReadDir(wsRoot); errRead == nil {
+			for _, entry := range entries {
+				if _, ok := activeIDs[entry.Name()]; !ok {
+					removeDir(filepath.Join(wsRoot, entry.Name()))
+				}
+			}
+		}
+	}
+	return pruned
+}
+
+func (st *sessionStore) count() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return len(st.sessions)
 }
 
 func cloneDetail(d SessionDetail) SessionDetail {
@@ -808,6 +957,7 @@ func (s *Service) registerSessionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /agy/models", s.handleAgyModels)
 	mux.HandleFunc("GET /agy/sessions", s.handleListSessions)
 	mux.HandleFunc("POST /agy/sessions", s.handleCreateSession)
+	mux.HandleFunc("POST /agy/sessions/prune", s.handlePruneSessions)
 	mux.HandleFunc("GET /agy/sessions/{id}", s.handleGetSession)
 	mux.HandleFunc("DELETE /agy/sessions/{id}", s.handleDeleteSession)
 	mux.HandleFunc("POST /agy/sessions/{id}/turns", s.handleRunTurn)
@@ -871,6 +1021,14 @@ func (s *Service) handleListSessions(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": s.sessions.listSummaries()})
 }
 
+func (s *Service) handlePruneSessions(w http.ResponseWriter, _ *http.Request) {
+	pruned := s.sessions.prune(time.Now().UTC())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pruned":    pruned,
+		"remaining": s.sessions.count(),
+	})
+}
+
 func (s *Service) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var req createSessionRequest
 	if errDecode := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); errDecode != nil && !errors.Is(errDecode, io.EOF) {
@@ -928,11 +1086,26 @@ func (s *Service) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
+	var replacedDirs []string
 	s.sessions.mu.Lock()
+	// When the hub starts a fresh session under the same hub-sess:* title (e.g. after /clear or
+	// compaction), drop any older idle duplicate with the exact same title so sessions don't pile up.
+	if strings.HasPrefix(sess.Title, hubSessionTitlePrefix) {
+		for oldID, oldSess := range s.sessions.sessions {
+			if oldSess != nil && oldSess.Title == sess.Title && oldSess.Status != "running" {
+				if oldSess.WorkspaceKind == "managed" && oldSess.CWD != "" {
+					replacedDirs = append(replacedDirs, oldSess.CWD)
+				}
+				delete(s.sessions.sessions, oldID)
+			}
+		}
+	}
 	s.sessions.sessions[id] = sess
 	s.sessions.saveLocked()
 	snap := cloneDetail(sess.SessionDetail)
 	s.sessions.mu.Unlock()
+	s.sessions.removeManagedWorkspaces(replacedDirs)
+	s.sessions.prune(time.Now().UTC())
 
 	if strings.TrimSpace(req.Prompt) == "" {
 		writeJSON(w, http.StatusCreated, map[string]any{"session": snap})
@@ -1202,6 +1375,9 @@ func (s *Service) runAgyTurn(
 	var resultUsage Usage
 	stepUsageByIndex := make(map[int]Usage)
 	var unindexedStepUsage Usage
+	var lastStepUsage Usage
+	lastStepIndex := -1
+	hasLastStepIndex := false
 	var hasStepUsage bool
 	reader := bufio.NewReaderSize(stdout, 64*1024)
 	for {
@@ -1225,9 +1401,18 @@ func (s *Service) runAgyTurn(
 					if env.StepUpdate.Usage != nil && !env.StepUpdate.Usage.isZero() {
 						hasStepUsage = true
 						if env.StepUpdate.StepIndex != nil {
-							stepUsageByIndex[*env.StepUpdate.StepIndex] = *env.StepUpdate.Usage
+							idx := *env.StepUpdate.StepIndex
+							stepUsageByIndex[idx] = *env.StepUpdate.Usage
+							if !hasLastStepIndex || idx >= lastStepIndex {
+								lastStepIndex = idx
+								hasLastStepIndex = true
+								lastStepUsage = *env.StepUpdate.Usage
+							}
 						} else {
 							unindexedStepUsage.add(*env.StepUpdate.Usage)
+							if !hasLastStepIndex {
+								lastStepUsage = *env.StepUpdate.Usage
+							}
 						}
 					}
 				}
@@ -1280,6 +1465,9 @@ func (s *Service) runAgyTurn(
 		} else {
 			turn.Usage = resultUsage
 		}
+	}
+	if !lastStepUsage.isZero() {
+		turn.LastStepUsage = lastStepUsage
 	}
 
 	errWait := cmd.Wait()
