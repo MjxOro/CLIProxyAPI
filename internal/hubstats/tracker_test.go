@@ -25,10 +25,10 @@ func openTracker(t *testing.T, path string) *Tracker {
 
 func TestKeyHintKeepsNameAndHidesSecret(t *testing.T) {
 	for key, want := range map[string]string{
-		"laptop-4f1c9a0e2b7d5c3a": "laptop-…5c3a",
-		"0123456789abcdef0123":    "0123…0123",
-		"short":                   "…rt",
-		"":                        "(no key)",
+		"laptop-example00005c3a": "laptop-…5c3a",
+		"0123456789abcdef0123":   "0123…0123",
+		"short":                  "…rt",
+		"":                       "(no key)",
 	} {
 		if got := KeyHint(key); got != want {
 			t.Fatalf("KeyHint(%q) = %q, want %q", key, got, want)
@@ -41,16 +41,16 @@ func TestTrackerAttributesUsageToClientAndCredential(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0).UTC()
 	tracker.now = func() time.Time { return now }
 
-	tracker.ObserveClient("laptop-4f1c9a0e2b7d5c3a", "100.64.0.7", "claude-cli/2.1.300 (external, cli)")
-	tracker.ObserveClient("desktop-9a8b7c6d5e4f3a2b", "100.64.0.9", "codex_cli_rs/0.50.0")
+	tracker.ObserveClient("laptop-example00005c3a", "100.64.0.7", "claude-cli/2.1.300 (external, cli)")
+	tracker.ObserveClient("desktop-fixture00003a2b", "100.64.0.9", "codex_cli_rs/0.50.0")
 	now = now.Add(time.Minute)
-	tracker.ObserveClient("laptop-4f1c9a0e2b7d5c3a", "100.64.0.8", "claude-cli/2.1.301 (external, cli)")
+	tracker.ObserveClient("laptop-example00005c3a", "100.64.0.8", "claude-cli/2.1.301 (external, cli)")
 	tracker.ObserveRejected("100.64.0.42", "curl/8.5.0")
 
 	ctx := context.Background()
-	tracker.HandleUsage(ctx, coreusage.Record{APIKey: "laptop-4f1c9a0e2b7d5c3a", AuthID: "claude-a.json", RequestedAt: now,
+	tracker.HandleUsage(ctx, coreusage.Record{APIKey: "laptop-example00005c3a", AuthID: "claude-a.json", RequestedAt: now,
 		Detail: coreusage.Detail{InputTokens: 10, OutputTokens: 5, CacheReadTokens: 1000, CacheCreationTokens: 200}})
-	tracker.HandleUsage(ctx, coreusage.Record{APIKey: "laptop-4f1c9a0e2b7d5c3a", AuthID: "claude-b.json", RequestedAt: now, Failed: true})
+	tracker.HandleUsage(ctx, coreusage.Record{APIKey: "laptop-example00005c3a", AuthID: "claude-b.json", RequestedAt: now, Failed: true})
 
 	snapshot := tracker.Snapshot()
 	if len(snapshot.Clients) != 2 {
@@ -70,14 +70,14 @@ func TestTrackerAttributesUsageToClientAndCredential(t *testing.T) {
 		t.Fatalf("rejected = %+v", snapshot.Rejected)
 	}
 	for _, client := range snapshot.Clients {
-		if strings.Contains(client.Key, "4f1c9a0e2b7d") || strings.Contains(client.Key, "9a8b7c6d5e4f") {
+		if strings.Contains(client.Key, "example0000") || strings.Contains(client.Key, "fixture0000") {
 			t.Fatalf("snapshot leaks the client key: %q", client.Key)
 		}
 	}
 
 	// A later batch adds to the saved counts instead of replacing them.
-	tracker.ObserveClient("laptop-4f1c9a0e2b7d5c3a", "100.64.0.8", "claude-cli/2.1.301 (external, cli)")
-	tracker.HandleUsage(ctx, coreusage.Record{APIKey: "laptop-4f1c9a0e2b7d5c3a", AuthID: "claude-a.json", RequestedAt: now, Detail: coreusage.Detail{InputTokens: 5}})
+	tracker.ObserveClient("laptop-example00005c3a", "100.64.0.8", "claude-cli/2.1.301 (external, cli)")
+	tracker.HandleUsage(ctx, coreusage.Record{APIKey: "laptop-example00005c3a", AuthID: "claude-a.json", RequestedAt: now, Detail: coreusage.Detail{InputTokens: 5}})
 	snapshot = tracker.Snapshot()
 	if snapshot.Clients[0].Requests != 3 || snapshot.Accounts["claude-a.json"].InputTokens != 15 {
 		t.Fatalf("after a second batch: client %+v, account %+v", snapshot.Clients[0], snapshot.Accounts["claude-a.json"])
