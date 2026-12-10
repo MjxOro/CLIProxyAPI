@@ -96,6 +96,9 @@ with hourly and daily charts per account and machine, Subscriptions, Agents, API
   (Gemini)**, paste the authorization code Google shows instead.
 - **Gemini (API key)**: optional, pay per token. Paste a key from Google AI Studio
   (aistudio.google.com/apikey, on a project with billing on).
+- **Meta (Muse API key)**: optional, pay per token. Paste a Meta Model API key from
+  dev.meta.ai/api-keys to expose Meta Muse models (`muse-spark-1.3`, `muse-wonder-1.0`,
+  `muse-ember-1.0`, etc.).
 - **Agents on this box → Antigravity CLI (agy) → Sign in**: signs in the host's own `agy` (the
   one terminals and agents on this box run), not the hub's Gemini models. Needs `agy` in
   `~/.local/bin`, Go and util-linux `script` on the host, and lingering (`loginctl enable-linger`).
@@ -106,8 +109,7 @@ with hourly and daily charts per account and machine, Subscriptions, Agents, API
 
 When `agent-login.sock` is present in `HUB_DATA_DIR`, the hub registers the host's signed-in `agy`
 models (`agy/gemini-4-hydrogen`, `agy/gemini-4-neon`, `agy/gemini-4-carbon`, `agy/claude-opus-5-5`,
-...) natively under provider `agy-host` (taking precedence over `cliproxy-antigravity` if it is
-still loaded). Picking `agy/gemini-4-neon` in OMP or Claude Code's `/model` picker routes into
+...) natively under provider `agy-host`. Picking `agy/gemini-4-neon` in OMP or Claude Code's `/model` picker routes into
 persistent `/agy/sessions` on `cliproxy-agent-login`:
 
 - Unmodified `agy` runs with its own tools, `--mode auto`, `--dangerously-skip-permissions`, and

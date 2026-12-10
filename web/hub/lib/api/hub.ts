@@ -64,6 +64,13 @@ export const GeminiKeySchema = Schema.Struct({
 });
 export type GeminiKey = Schema.Schema.Type<typeof GeminiKeySchema>;
 
+export const MetaKeySchema = Schema.Struct({
+  id: Schema.String,
+  hint: Schema.String,
+  base_url: opt(Schema.String),
+});
+export type MetaKey = Schema.Schema.Type<typeof MetaKeySchema>;
+
 export const RejectedSchema = Schema.Struct({
   ip: Schema.String,
   attempts: opt(Schema.Number),
@@ -77,6 +84,7 @@ const HubSchema = Schema.Struct({
   accounts: list(AccountSchema),
   machines: list(MachineSchema),
   gemini_keys: list(GeminiKeySchema),
+  meta_keys: list(MetaKeySchema),
   rejected: list(RejectedSchema),
 });
 
@@ -85,6 +93,7 @@ export interface Hub {
   readonly accounts: ReadonlyArray<Account>;
   readonly machines: ReadonlyArray<Machine>;
   readonly geminiKeys: ReadonlyArray<GeminiKey>;
+  readonly metaKeys: ReadonlyArray<MetaKey>;
   readonly rejected: ReadonlyArray<Rejected>;
 }
 
@@ -95,6 +104,7 @@ export const fetchHub = request("GET", "/observability/hub", HubSchema).pipe(
       accounts: hub.accounts ?? [],
       machines: hub.machines ?? [],
       geminiKeys: hub.gemini_keys ?? [],
+      metaKeys: hub.meta_keys ?? [],
       rejected: hub.rejected ?? [],
     }),
   ),

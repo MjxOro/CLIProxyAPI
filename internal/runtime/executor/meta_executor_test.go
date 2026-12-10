@@ -1096,8 +1096,14 @@ func TestMetaExecutor_ApplyMetaAPIHeaders_ClientIdHeader_Issue6117(t *testing.T)
 	if got := req.Header.Get("X-Tbh-Agent-Role"); got != "main" {
 		t.Errorf("X-Tbh-Agent-Role = %q, want main", got)
 	}
-	if got := req.Header.Get("X-Tbh-Contributor-Mode"); got != "1" {
-		t.Errorf("X-Tbh-Contributor-Mode = %q, want 1", got)
+	if got := req.Header.Get("X-Tbh-Contributor-Mode"); got != "" {
+		t.Errorf("X-Tbh-Contributor-Mode = %q, want empty for standard model", got)
+	}
+
+	contribReq, _ := http.NewRequest(http.MethodPost, "https://api.meta.ai/v1/responses", nil)
+	applyMetaAPIHeaders(contribReq, nil, "meta-token", true, nil, "muse-spark-1.3-contributor")
+	if got := contribReq.Header.Get("X-Tbh-Contributor-Mode"); got != "1" {
+		t.Errorf("X-Tbh-Contributor-Mode = %q, want 1 for contributor model", got)
 	}
 }
 

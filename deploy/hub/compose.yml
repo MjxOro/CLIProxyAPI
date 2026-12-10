@@ -36,7 +36,6 @@ x-cliproxy-backend: &cliproxy-backend
   stop_grace_period: 60s
   volumes:
     - ${HUB_DATA_DIR:?set HUB_DATA_DIR in .env}:/data
-    - ${HUB_AGY_DIR:?set HUB_AGY_DIR in .env}:/opt/agy:ro
   networks:
     - default
   healthcheck:

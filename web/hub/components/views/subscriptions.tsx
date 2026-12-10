@@ -5,7 +5,8 @@ import { useState, type FormEvent } from "react";
 import * as Result from "effect/Result";
 import { errorMessage, run } from "@/lib/api/client";
 import { addGeminiKey, removeGeminiKey } from "@/lib/api/gemini";
-import { resetCooldown, type Account, type GeminiKey } from "@/lib/api/hub";
+import { addMetaKey, removeMetaKey } from "@/lib/api/meta";
+import { resetCooldown, type Account, type GeminiKey, type MetaKey } from "@/lib/api/hub";
 import { useNow } from "@/lib/hooks/useResource";
 import { useHub, useHubData } from "@/lib/hub-context";
 import { accountTitle, healthOf, needsSignIn, PROVIDER_LOGIN, PROVIDERS } from "@/lib/domain";
@@ -38,6 +39,39 @@ function GeminiRow({ entry, onError }: { readonly entry: GeminiKey; readonly onE
         <Pill tone="info">Pay per token</Pill>
       </div>
       <p className="mt-2 text-sm text-muted">No limits: billed per token.</p>
+      <div className="mt-3">
+        <Button variant="danger" busy={busy} onClick={() => void remove()}>
+          <Trash2 aria-hidden className="size-4" />
+          Remove
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+function MetaRow({ entry, onError }: { readonly entry: MetaKey; readonly onError: (message: string) => void }) {
+  const { hub } = useHub();
+  const [busy, setBusy] = useState(false);
+  const remove = async () => {
+    if (!window.confirm(`Remove Meta key ${entry.hint}? Meta Muse requests stop using it immediately.`)) return;
+    setBusy(true);
+    const result = await run(removeMetaKey(entry.id));
+    setBusy(false);
+    if (Result.isSuccess(result)) {
+      onError("");
+      hub.refresh();
+    } else onError(`Remove failed: ${errorMessage(result.failure)}`);
+  };
+  return (
+    <Card>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="break-all font-semibold">{entry.hint}</div>
+          <div className="break-all text-xs text-muted">API key · {entry.base_url || "https://api.meta.ai/v1"}</div>
+        </div>
+        <Pill tone="info">Pay per token</Pill>
+      </div>
+      <p className="mt-2 text-sm text-muted">Meta Muse models (muse-spark-1.3, muse-wonder-1.0, muse-ember-1.0).</p>
       <div className="mt-3">
         <Button variant="danger" busy={busy} onClick={() => void remove()}>
           <Trash2 aria-hidden className="size-4" />
@@ -127,22 +161,32 @@ export function SubscriptionsView() {
   const { hub: resource } = useHub();
   const { start } = useFlow();
   const now = useNow(15_000);
-  const [adding, setAdding] = useState(false);
+  const [addingKind, setAddingKind] = useState<"gemini" | "meta" | null>(null);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const toggleAdding = (kind: "gemini" | "meta") => {
+    setAddingKind((prev) => (prev === kind ? null : kind));
+    setKey("");
+    setError("");
+  };
+
   const add = async (event: FormEvent) => {
     event.preventDefault();
+    if (!addingKind) return;
     setBusy(true);
-    const result = await run(addGeminiKey(key.trim()));
+    const result = await run(addingKind === "meta" ? addMetaKey(key.trim()) : addGeminiKey(key.trim()));
     setBusy(false);
     if (Result.isSuccess(result)) {
       setKey("");
       setError("");
-      setAdding(false);
+      setAddingKind(null);
       resource.refresh();
-    } else setError(`Could not add the Gemini key: ${errorMessage(result.failure)}`);
+    } else {
+      const label = addingKind === "meta" ? "Meta" : "Gemini";
+      setError(`Could not add the ${label} key: ${errorMessage(result.failure)}`);
+    }
   };
 
   const byProvider = new Map<string, Account[]>();
@@ -165,14 +209,17 @@ export function SubscriptionsView() {
               {p.label}
             </Button>
           ))}
-          <Button variant={adding ? "primary" : "secondary"} aria-expanded={adding} onClick={() => setAdding(!adding)}>
+          <Button variant={addingKind === "gemini" ? "primary" : "secondary"} aria-expanded={addingKind === "gemini"} onClick={() => toggleAdding("gemini")}>
             Gemini API key (pay per token)
+          </Button>
+          <Button variant={addingKind === "meta" ? "primary" : "secondary"} aria-expanded={addingKind === "meta"} onClick={() => toggleAdding("meta")}>
+            Meta API key (Muse)
           </Button>
         </div>
         <p className="mt-2 text-xs text-muted">
-          Google Antigravity signs your Google AI plan in through agy, which keeps the login; its Gemini models then appear for every API key. A Gemini API key is billed per token instead.
+          Google Antigravity signs your Google AI plan in through agy, which keeps the login; its Gemini models then appear for every API key. Gemini and Meta API keys are billed per token instead.
         </p>
-        {adding ? (
+        {addingKind === "gemini" ? (
           <form onSubmit={(e) => void add(e)} className="mt-4 border-t border-line pt-4">
             <p className="text-sm text-muted">
               A Gemini API key from{" "}
@@ -183,6 +230,23 @@ export function SubscriptionsView() {
             </p>
             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
               <Input id="gemini-key" label="Gemini API key" type="password" placeholder="Gemini API key" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={key} onChange={(e) => setKey(e.target.value)} />
+              <Button type="submit" variant="primary" busy={busy}>
+                Add
+              </Button>
+            </div>
+          </form>
+        ) : null}
+        {addingKind === "meta" ? (
+          <form onSubmit={(e) => void add(e)} className="mt-4 border-t border-line pt-4">
+            <p className="text-sm text-muted">
+              A Meta Model API key from{" "}
+              <a className="underline" href="https://dev.meta.ai/api-keys" target="_blank" rel="noopener noreferrer">
+                dev.meta.ai/api-keys
+              </a>
+              , billed per token. Exposes Meta Muse models (<code className="font-mono">muse-spark-1.3</code>, <code className="font-mono">muse-wonder-1.0</code>, <code className="font-mono">muse-ember-1.0</code>, etc.) via <code className="font-mono">https://api.meta.ai/v1</code>.
+            </p>
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+              <Input id="meta-key" label="Meta API key" type="password" placeholder="Meta Model API key" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={key} onChange={(e) => setKey(e.target.value)} />
               <Button type="submit" variant="primary" busy={busy}>
                 Add
               </Button>
@@ -216,6 +280,18 @@ export function SubscriptionsView() {
           <div className="grid gap-3 xl:grid-cols-2">
             {hub.geminiKeys.map((entry) => (
               <GeminiRow key={entry.id} entry={entry} onError={setError} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+      {hub.metaKeys.length > 0 ? (
+        <section>
+          <SectionTitle>
+            meta · {hub.metaKeys.length} {hub.metaKeys.length === 1 ? "key" : "keys"}
+          </SectionTitle>
+          <div className="grid gap-3 xl:grid-cols-2">
+            {hub.metaKeys.map((entry) => (
+              <MetaRow key={entry.id} entry={entry} onError={setError} />
             ))}
           </div>
         </section>
