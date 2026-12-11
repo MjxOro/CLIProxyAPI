@@ -1,0 +1,24 @@
+# systemd user unit for the subscription hub.
+# Install:
+#   install -Dm644 cli-proxy-api.service ~/.config/systemd/user/cli-proxy-api.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now cli-proxy-api
+#   loginctl enable-linger "$USER"   # keep running without a login session
+#
+# Token refresh runs inside this process (Claude ~4h before expiry, Kimi 5m, Codex 96h),
+# so the logins stay valid only while the service keeps running.
+[Unit]
+Description=CLIProxyAPI subscription hub
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.cli-proxy-api
+ExecStart=%h/.local/bin/cli-proxy-api --config %h/.cli-proxy-api/config.yaml
+Restart=always
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

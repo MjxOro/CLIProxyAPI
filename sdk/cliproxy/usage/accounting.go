@@ -347,6 +347,11 @@ func tokenAccountingSemanticsFor(provider, executorType string) tokenAccountingS
 	if normalizedExecutor == "openaicompatexecutor" || normalizedProvider == "openai-compatibility" || strings.HasPrefix(normalizedProvider, "openai-compatible-") {
 		return tokenAccountingSemanticsSubset
 	}
+	// The cliproxy-antigravity plugin and native agy-host executor serve agy as OpenAI chat completions:
+	// prompt_tokens count cached_tokens.
+	if normalizedProvider == "agy" || normalizedProvider == "agy-host" {
+		return tokenAccountingSemanticsSubset
+	}
 	if strings.Contains(value, "claude") || strings.Contains(value, "anthropic") {
 		return tokenAccountingSemanticsIndependent
 	}

@@ -1,0 +1,12 @@
+# Polls origin for new commits on the hub deploy branch every 2 minutes.
+# Light ls-remote check when unchanged; serialized via flock with GitHub Actions deploys.
+[Unit]
+Description=Auto-deploy CLIProxyAPI hub when new commits land
+
+[Timer]
+OnBootSec=2m
+OnUnitActiveSec=2m
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

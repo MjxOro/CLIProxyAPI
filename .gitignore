@@ -23,6 +23,10 @@ objectstore/*
 # Static assets
 static/*
 
+# Hub dashboard build output (web/hub exports here; the Docker build regenerates it)
+internal/api/hubweb/dist/*
+!internal/api/hubweb/dist/.gitkeep
+
 # Authentication data
 auths/*
 /auths

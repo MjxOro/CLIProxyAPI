@@ -52,6 +52,7 @@ type Handler struct {
 	localPassword           string
 	allowRemoteOverride     bool
 	envSecret               string
+	gateSecret              string
 	logDir                  string
 	postAuthHook            coreauth.PostAuthHook
 	postAuthPersistHook     coreauth.PostAuthHook
@@ -71,6 +72,13 @@ type configReloadSnapshot struct {
 	generation uint64
 }
 
+// ManagementGateHeader carries the shared secret that an authenticating reverse proxy adds
+// to requests it already authorized; see MANAGEMENT_GATE_SECRET.
+const ManagementGateHeader = "X-Management-Gate"
+
+// minGateSecretLength rejects gate secrets short enough to guess.
+const minGateSecretLength = 32
+
 // NewHandler creates a new management handler instance.
 func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Manager) *Handler {
 	envSecret, _ := os.LookupEnv("MANAGEMENT_PASSWORD")
@@ -84,9 +92,23 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 		tokenStore:          sdkAuth.GetTokenStore(),
 		allowRemoteOverride: envSecret != "",
 		envSecret:           envSecret,
+		gateSecret:          gateSecretFromEnv(),
 	}
 	h.startAttemptCleanup()
 	return h
+}
+
+// gateSecretFromEnv reads MANAGEMENT_GATE_SECRET. When set, management requests carrying it
+// in ManagementGateHeader skip the management key: the reverse proxy in front (for example
+// Traefik adding the header only behind an oauth2-proxy Google login) has authorized them.
+// The proxy must strip the header from every other route.
+func gateSecretFromEnv() string {
+	secret := strings.TrimSpace(os.Getenv("MANAGEMENT_GATE_SECRET"))
+	if secret != "" && len(secret) < minGateSecretLength {
+		log.Warnf("MANAGEMENT_GATE_SECRET ignored: it must be at least %d characters", minGateSecretLength)
+		return ""
+	}
+	return secret
 }
 
 // startAttemptCleanup launches a background goroutine that periodically
@@ -328,6 +350,13 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 		c.Header("X-CPA-BUILD-DATE", buildinfo.BuildDate)
 		c.Header("X-CPA-SUPPORT-PLUGIN", pluginhost.SupportPluginHeaderValue())
 
+		if h.gateSecret != "" {
+			if gate := c.GetHeader(ManagementGateHeader); gate != "" && subtle.ConstantTimeCompare([]byte(gate), []byte(h.gateSecret)) == 1 {
+				c.Next()
+				return
+			}
+		}
+
 		clientIP := c.ClientIP()
 		localClient := clientIP == "127.0.0.1" || clientIP == "::1"
 
@@ -460,13 +489,19 @@ func (h *Handler) AuthenticateManagementKey(clientIP string, localClient bool, p
 // persistLocked saves the current in-memory config to disk.
 // It expects the caller to hold h.mu.
 func (h *Handler) persistLocked(c *gin.Context) bool {
+	return h.persistLockedWithResponse(c, http.StatusOK, gin.H{"status": "ok"})
+}
+
+// persistLockedWithResponse saves the current in-memory config to disk and answers with
+// status and body on success. It expects the caller to hold h.mu.
+func (h *Handler) persistLockedWithResponse(c *gin.Context, status int, body any) bool {
 	// Preserve comments when writing
 	if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg, c.GetBool(ConfigV8ContextKey)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to save config: %v", err)})
 		return false
 	}
 	snapshot := h.reloadSnapshotConfigLocked()
-	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	c.JSON(status, body)
 	var reqCtx context.Context
 	if c != nil && c.Request != nil {
 		reqCtx = c.Request.Context()

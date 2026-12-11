@@ -1,0 +1,115 @@
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { list, opt, request } from "./client";
+
+export const UsageSchema = Schema.Struct({
+  requests: opt(Schema.Number),
+  failures: opt(Schema.Number),
+  input_tokens: opt(Schema.Number),
+  output_tokens: opt(Schema.Number),
+  cache_read_tokens: opt(Schema.Number),
+  cache_write_tokens: opt(Schema.Number),
+  last_request_at: opt(Schema.String),
+});
+export type Usage = Schema.Schema.Type<typeof UsageSchema>;
+
+export const QuotaWindowSchema = Schema.Struct({
+  name: Schema.String,
+  used_percent: opt(Schema.Number),
+  exhausted: opt(Schema.Boolean),
+  resets_at: opt(Schema.String),
+  weekly: opt(Schema.Boolean),
+  label: opt(Schema.String),
+});
+export type QuotaWindow = Schema.Schema.Type<typeof QuotaWindowSchema>;
+
+export const AccountSchema = Schema.Struct({
+  id: Schema.String,
+  auth_index: opt(Schema.String),
+  name: opt(Schema.String),
+  provider: Schema.String,
+  health: Schema.String,
+  health_detail: opt(Schema.String),
+  email: opt(Schema.String),
+  label: opt(Schema.String),
+  account: opt(Schema.String),
+  disabled: opt(Schema.Boolean),
+  can_refresh: opt(Schema.Boolean),
+  last_refresh: opt(Schema.String),
+  next_retry_after: opt(Schema.String),
+  access_token_expires_at: opt(Schema.String),
+  quota_windows: list(QuotaWindowSchema),
+  quota_observed_at: opt(Schema.String),
+  quota_saved: opt(Schema.Boolean),
+  quota_error: opt(Schema.String),
+  token_usage: opt(UsageSchema),
+});
+export type Account = Schema.Schema.Type<typeof AccountSchema>;
+
+export const MachineSchema = Schema.Struct({
+  id: Schema.String,
+  key: Schema.String,
+  last_seen: opt(Schema.String),
+  last_ip: opt(Schema.String),
+  user_agent: opt(Schema.String),
+  requests: opt(Schema.Number),
+  usage: opt(UsageSchema),
+});
+export type Machine = Schema.Schema.Type<typeof MachineSchema>;
+
+export const GeminiKeySchema = Schema.Struct({
+  id: Schema.String,
+  hint: Schema.String,
+  base_url: opt(Schema.String),
+});
+export type GeminiKey = Schema.Schema.Type<typeof GeminiKeySchema>;
+
+export const MetaKeySchema = Schema.Struct({
+  id: Schema.String,
+  hint: Schema.String,
+  base_url: opt(Schema.String),
+});
+export type MetaKey = Schema.Schema.Type<typeof MetaKeySchema>;
+
+export const RejectedSchema = Schema.Struct({
+  ip: Schema.String,
+  attempts: opt(Schema.Number),
+  last_seen: opt(Schema.String),
+  user_agent: opt(Schema.String),
+});
+export type Rejected = Schema.Schema.Type<typeof RejectedSchema>;
+
+const HubSchema = Schema.Struct({
+  generated_at: opt(Schema.String),
+  accounts: list(AccountSchema),
+  machines: list(MachineSchema),
+  gemini_keys: list(GeminiKeySchema),
+  meta_keys: list(MetaKeySchema),
+  rejected: list(RejectedSchema),
+});
+
+export interface Hub {
+  readonly generatedAt: string | undefined;
+  readonly accounts: ReadonlyArray<Account>;
+  readonly machines: ReadonlyArray<Machine>;
+  readonly geminiKeys: ReadonlyArray<GeminiKey>;
+  readonly metaKeys: ReadonlyArray<MetaKey>;
+  readonly rejected: ReadonlyArray<Rejected>;
+}
+
+export const fetchHub = request("GET", "/observability/hub", HubSchema).pipe(
+  Effect.map(
+    (hub): Hub => ({
+      generatedAt: hub.generated_at ?? undefined,
+      accounts: hub.accounts ?? [],
+      machines: hub.machines ?? [],
+      geminiKeys: hub.gemini_keys ?? [],
+      metaKeys: hub.meta_keys ?? [],
+      rejected: hub.rejected ?? [],
+    }),
+  ),
+);
+
+/** Clears a credential's cooldown and quota-exceeded state, e.g. after its usage was reset upstream. */
+export const resetCooldown = (authIndex: string) =>
+  request("POST", "/routing/cooldown/reset", Schema.Struct({ status: Schema.String }), { auth_index: authIndex });

@@ -1,0 +1,108 @@
+# Subscription hub stack: zero-downtime blue/green proxy + Google sign-in gate.
+#
+#   cliproxy-hub        always-on nginx front door (:8317, 127.0.0.1:8317, edge + default nets).
+#                       Routes to whichever backend slot (cliproxy-blue or cliproxy-green) is
+#                       active in .runtime/upstream.conf; nginx -s reload switches slots with
+#                       zero dropped connections, keeping in-flight SSE streams alive.
+#   cliproxy-blue/green the CLIProxyAPI app containers (one active normally; both run briefly
+#                       during deploys while the new slot warms up and the old slot drains).
+#   cliproxy-hub-auth   oauth2-proxy. Every browser/management path goes through it and needs a
+#                       Google login by an address listed in allowed-emails.txt.
+#
+# Traefik adds X-Management-Gate: $MANAGEMENT_GATE_SECRET only on the oauth2-proxy route
+# (and strips it on the API route). Secrets and the allowlist live in gitignored .env and
+# allowed-emails.txt next to this file.
+name: cliproxy-hub
+
+x-cliproxy-backend: &cliproxy-backend
+  # Built by deploy.sh, which passes the git version; systemd starts it with --no-build.
+  build:
+    context: ${HUB_SOURCE_DIR:-../..}
+    args:
+      VERSION: ${HUB_VERSION:-dev}
+      COMMIT: ${HUB_COMMIT:-none}
+      BUILD_DATE: ${HUB_BUILD_DATE:-unknown}
+  image: cliproxy-hub:${HUB_IMAGE_TAG:-current}
+  restart: unless-stopped
+  # Runs as the host user so the bind-mounted config and credentials stay owned by it.
+  user: "${HUB_UID:-1000}:${HUB_GID:-1000}"
+  command: ["./CLIProxyAPI", "--config", "/data/config.yaml"]
+  environment:
+    TZ: ${TZ:-UTC}
+    HOME: /data
+    MANAGEMENT_GATE_SECRET: ${MANAGEMENT_GATE_SECRET:?set MANAGEMENT_GATE_SECRET in .env}
+    # On SIGTERM, /healthz returns 503 for 3s so probes stop dialing, then HTTP shuts down gracefully.
+    CLIPROXY_SHUTDOWN_DRAIN_MS: "3000"
+  stop_grace_period: 60s
+  volumes:
+    - ${HUB_DATA_DIR:?set HUB_DATA_DIR in .env}:/data
+  networks:
+    - default
+  healthcheck:
+    test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8317 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+    interval: 10s
+    timeout: 5s
+    retries: 6
+    start_period: 30s
+    start_interval: 1s
+
+services:
+  cliproxy-blue:
+    <<: *cliproxy-backend
+    container_name: cliproxy-hub-blue
+    profiles: ["blue"]
+
+  cliproxy-green:
+    <<: *cliproxy-backend
+    container_name: cliproxy-hub-green
+    profiles: ["green"]
+
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: cliproxy-hub
+    restart: unless-stopped
+    ports:
+      # Same-host clients (Claude Code / omp on this box) without going through Traefik.
+      - "127.0.0.1:8317:8317"
+    volumes:
+      - ./proxy.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./.runtime:/etc/nginx/upstream:ro
+    networks:
+      - default
+      - edge
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8317/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  auth:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.12.0
+    container_name: cliproxy-hub-auth
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      OAUTH2_PROXY_PROVIDER: google
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_UPSTREAMS: http://cliproxy-hub:8317/
+      OAUTH2_PROXY_REDIRECT_URL: https://${HUB_HOST:?set HUB_HOST in .env}/oauth2/callback
+      OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE: /etc/oauth2-proxy/allowed-emails.txt
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      OAUTH2_PROXY_COOKIE_NAME: _cliproxy_hub
+      OAUTH2_PROXY_COOKIE_SECURE: "true"
+      OAUTH2_PROXY_COOKIE_SAMESITE: lax
+      OAUTH2_PROXY_COOKIE_EXPIRE: 168h
+      OAUTH2_PROXY_COOKIE_REFRESH: 1h
+    volumes:
+      - ./allowed-emails.txt:/etc/oauth2-proxy/allowed-emails.txt:ro
+    networks:
+      - edge
+
+networks:
+  edge:
+    name: homehost-edge_default
+    external: true

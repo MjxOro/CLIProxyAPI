@@ -327,6 +327,15 @@ func (s *Service) registerExecutorForAuth(a *coreauth.Auth, forceReplace bool) {
 		s.coreManager.RegisterExecutor(executor.NewDevinExecutor(cfg))
 	case "meta":
 		s.coreManager.RegisterExecutor(executor.NewMetaExecutor(cfg))
+	case executor.AgyHostProvider:
+		socket := ""
+		if a.Attributes != nil {
+			socket = strings.TrimSpace(a.Attributes["socket_path"])
+		}
+		if socket == "" {
+			socket = s.agyHostSocketPath()
+		}
+		s.ensureAgyHostExecutor(cfg, socket)
 	default:
 		providerKey := strings.ToLower(strings.TrimSpace(a.Provider))
 		if providerKey == "" {

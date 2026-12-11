@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api"
@@ -135,6 +136,13 @@ func (s *Service) Run(ctx context.Context) error {
 
 	// handlers no longer depend on legacy clients; pass nil slice initially
 	s.server = api.NewServer(cfg, s.coreManager, s.accessManager, s.configPath, s.serverOptions...)
+	if s.configPath != "" && s.hubStatsStop == nil {
+		// Dashboard activity and quota windows live next to the config, in hub.db.
+		s.hubStatsStop = s.startHubStats(filepath.Dir(s.configPath))
+	}
+	if s.configPath != "" && !homeEnabled && s.agyHostStop == nil {
+		s.agyHostStop = s.startAgyHost(ctx, filepath.Dir(s.configPath))
+	}
 	s.syncPluginRuntimeConfig(ctx)
 	if homeEnabled {
 		s.configRuntimeMu.Lock()
@@ -370,6 +378,14 @@ func (s *Service) Shutdown(ctx context.Context) error {
 					shutdownErr = errStop
 				}
 			}
+		}
+		if s.hubStatsStop != nil {
+			s.hubStatsStop()
+			s.hubStatsStop = nil
+		}
+		if s.agyHostStop != nil {
+			s.agyHostStop()
+			s.agyHostStop = nil
 		}
 
 		if s.pluginHost != nil {

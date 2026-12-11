@@ -724,6 +724,28 @@ func TestHealthz(t *testing.T) {
 			t.Fatalf("expected empty body for HEAD request, got %q", rr.Body.String())
 		}
 	})
+
+	t.Run("Draining", func(t *testing.T) {
+		server.draining.Store(true)
+		t.Cleanup(func() { server.draining.Store(false) })
+
+		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+		rr := httptest.NewRecorder()
+		server.engine.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusServiceUnavailable {
+			t.Fatalf("draining GET /healthz = %d, want 503; body=%s", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("failed to parse draining response JSON: %v", err)
+		}
+		if resp.Status != "draining" {
+			t.Fatalf("draining status = %q, want %q", resp.Status, "draining")
+		}
+	})
 }
 
 func TestHealthzAccessLogging(t *testing.T) {

@@ -1,0 +1,14 @@
+# User service on the hub host: runs one host CLI's own updater (`<cli> update`), e.g.
+# cliproxy-agent-update@claude.service or cliproxy-agent-update@agy.service. Started by the
+# matching cliproxy-agent-update@.timer; deploy.sh installs both to ~/.config/systemd/user/.
+[Unit]
+Description=Update the host's %i CLI
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=%h/.local/bin/%i
+
+[Service]
+Type=oneshot
+# claude's updater warns when its install directory is not on PATH.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/%i update
