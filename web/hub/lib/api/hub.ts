@@ -71,6 +71,13 @@ export const MetaKeySchema = Schema.Struct({
 });
 export type MetaKey = Schema.Schema.Type<typeof MetaKeySchema>;
 
+export const VercelKeySchema = Schema.Struct({
+  id: Schema.String,
+  hint: Schema.String,
+  base_url: opt(Schema.String),
+});
+export type VercelKey = Schema.Schema.Type<typeof VercelKeySchema>;
+
 export const RejectedSchema = Schema.Struct({
   ip: Schema.String,
   attempts: opt(Schema.Number),
@@ -85,6 +92,7 @@ const HubSchema = Schema.Struct({
   machines: list(MachineSchema),
   gemini_keys: list(GeminiKeySchema),
   meta_keys: list(MetaKeySchema),
+  vercel_keys: list(VercelKeySchema),
   rejected: list(RejectedSchema),
 });
 
@@ -94,6 +102,7 @@ export interface Hub {
   readonly machines: ReadonlyArray<Machine>;
   readonly geminiKeys: ReadonlyArray<GeminiKey>;
   readonly metaKeys: ReadonlyArray<MetaKey>;
+  readonly vercelKeys: ReadonlyArray<VercelKey>;
   readonly rejected: ReadonlyArray<Rejected>;
 }
 
@@ -105,6 +114,7 @@ export const fetchHub = request("GET", "/observability/hub", HubSchema).pipe(
       machines: hub.machines ?? [],
       geminiKeys: hub.gemini_keys ?? [],
       metaKeys: hub.meta_keys ?? [],
+      vercelKeys: hub.vercel_keys ?? [],
       rejected: hub.rejected ?? [],
     }),
   ),

@@ -49,6 +49,8 @@ func (s *Server) registerManagementV8Routes() {
 	v8.DELETE("/credentials/gemini-keys/:id", s.mgmt.DeleteHubGeminiKey)
 	v8.POST("/credentials/meta-keys", s.mgmt.AddHubMetaKey)
 	v8.DELETE("/credentials/meta-keys/:id", s.mgmt.DeleteHubMetaKey)
+	v8.POST("/credentials/vercel-keys", s.mgmt.AddHubVercelKey)
+	v8.DELETE("/credentials/vercel-keys/:id", s.mgmt.DeleteHubVercelKey)
 	v8.Any("/agents/*path", s.mgmt.ProxyAgentLogin)
 
 	v8.GET("/credentials", s.mgmt.ListAuthFiles)

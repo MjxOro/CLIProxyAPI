@@ -6,7 +6,8 @@ import * as Result from "effect/Result";
 import { errorMessage, run } from "@/lib/api/client";
 import { addGeminiKey, removeGeminiKey } from "@/lib/api/gemini";
 import { addMetaKey, removeMetaKey } from "@/lib/api/meta";
-import { resetCooldown, type Account, type GeminiKey, type MetaKey } from "@/lib/api/hub";
+import { addVercelKey, removeVercelKey } from "@/lib/api/vercel";
+import { resetCooldown, type Account, type GeminiKey, type MetaKey, type VercelKey } from "@/lib/api/hub";
 import { useNow } from "@/lib/hooks/useResource";
 import { useHub, useHubData } from "@/lib/hub-context";
 import { accountTitle, healthOf, needsSignIn, PROVIDER_LOGIN, PROVIDERS } from "@/lib/domain";
@@ -72,6 +73,41 @@ function MetaRow({ entry, onError }: { readonly entry: MetaKey; readonly onError
         <Pill tone="info">Pay per token</Pill>
       </div>
       <p className="mt-2 text-sm text-muted">Meta Muse models (muse-spark-1.3, muse-wonder-1.0, muse-ember-1.0).</p>
+      <div className="mt-3">
+        <Button variant="danger" busy={busy} onClick={() => void remove()}>
+          <Trash2 aria-hidden className="size-4" />
+          Remove
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+function VercelRow({ entry, onError }: { readonly entry: VercelKey; readonly onError: (message: string) => void }) {
+  const { hub } = useHub();
+  const [busy, setBusy] = useState(false);
+  const remove = async () => {
+    if (!window.confirm(`Remove Vercel AI Gateway key ${entry.hint}? vercel/* requests stop using it immediately.`)) return;
+    setBusy(true);
+    const result = await run(removeVercelKey(entry.id));
+    setBusy(false);
+    if (Result.isSuccess(result)) {
+      onError("");
+      hub.refresh();
+    } else onError(`Remove failed: ${errorMessage(result.failure)}`);
+  };
+  return (
+    <Card>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="break-all font-semibold">{entry.hint}</div>
+          <div className="break-all text-xs text-muted">API key · {entry.base_url || "https://ai-gateway.vercel.sh/v1"}</div>
+        </div>
+        <Pill tone="info">Pay per token</Pill>
+      </div>
+      <p className="mt-2 text-sm text-muted">
+        Vercel AI Gateway models exposed under <code className="font-mono">vercel/&lt;provider&gt;/&lt;model&gt;</code> (auto-discovered from <code className="font-mono">/v1/models</code>).
+      </p>
       <div className="mt-3">
         <Button variant="danger" busy={busy} onClick={() => void remove()}>
           <Trash2 aria-hidden className="size-4" />
@@ -161,12 +197,12 @@ export function SubscriptionsView() {
   const { hub: resource } = useHub();
   const { start } = useFlow();
   const now = useNow(15_000);
-  const [addingKind, setAddingKind] = useState<"gemini" | "meta" | null>(null);
+  const [addingKind, setAddingKind] = useState<"gemini" | "meta" | "vercel" | null>(null);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const toggleAdding = (kind: "gemini" | "meta") => {
+  const toggleAdding = (kind: "gemini" | "meta" | "vercel") => {
     setAddingKind((prev) => (prev === kind ? null : kind));
     setKey("");
     setError("");
@@ -176,7 +212,13 @@ export function SubscriptionsView() {
     event.preventDefault();
     if (!addingKind) return;
     setBusy(true);
-    const result = await run(addingKind === "meta" ? addMetaKey(key.trim()) : addGeminiKey(key.trim()));
+    const effect =
+      addingKind === "meta"
+        ? addMetaKey(key.trim())
+        : addingKind === "vercel"
+          ? addVercelKey(key.trim())
+          : addGeminiKey(key.trim());
+    const result = await run(effect);
     setBusy(false);
     if (Result.isSuccess(result)) {
       setKey("");
@@ -184,7 +226,7 @@ export function SubscriptionsView() {
       setAddingKind(null);
       resource.refresh();
     } else {
-      const label = addingKind === "meta" ? "Meta" : "Gemini";
+      const label = addingKind === "meta" ? "Meta" : addingKind === "vercel" ? "Vercel" : "Gemini";
       setError(`Could not add the ${label} key: ${errorMessage(result.failure)}`);
     }
   };
@@ -215,9 +257,12 @@ export function SubscriptionsView() {
           <Button variant={addingKind === "meta" ? "primary" : "secondary"} aria-expanded={addingKind === "meta"} onClick={() => toggleAdding("meta")}>
             Meta API key (Muse)
           </Button>
+          <Button variant={addingKind === "vercel" ? "primary" : "secondary"} aria-expanded={addingKind === "vercel"} onClick={() => toggleAdding("vercel")}>
+            Vercel AI Gateway key
+          </Button>
         </div>
         <p className="mt-2 text-xs text-muted">
-          Google Antigravity signs your Google AI plan in through agy, which keeps the login; its Gemini models then appear for every API key. Gemini and Meta API keys are billed per token instead.
+          Google Antigravity signs your Google AI plan in through agy, which keeps the login; its Gemini models then appear for every API key. Gemini, Meta, and Vercel AI Gateway keys are billed per token instead.
         </p>
         {addingKind === "gemini" ? (
           <form onSubmit={(e) => void add(e)} className="mt-4 border-t border-line pt-4">
@@ -247,6 +292,23 @@ export function SubscriptionsView() {
             </p>
             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
               <Input id="meta-key" label="Meta API key" type="password" placeholder="Meta Model API key" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={key} onChange={(e) => setKey(e.target.value)} />
+              <Button type="submit" variant="primary" busy={busy}>
+                Add
+              </Button>
+            </div>
+          </form>
+        ) : null}
+        {addingKind === "vercel" ? (
+          <form onSubmit={(e) => void add(e)} className="mt-4 border-t border-line pt-4">
+            <p className="text-sm text-muted">
+              A Vercel AI Gateway key from{" "}
+              <a className="underline" href="https://vercel.com/dashboard" target="_blank" rel="noopener noreferrer">
+                Vercel AI Gateway
+              </a>
+              , billed per token. Auto-discovers language models from <code className="font-mono">https://ai-gateway.vercel.sh/v1</code> and exposes them under <code className="font-mono">vercel/&lt;provider&gt;/&lt;model&gt;</code> (for example <code className="font-mono">vercel/anthropic/claude-opus-5.5</code>, <code className="font-mono">vercel/openai/gpt-6.1-sol</code>).
+            </p>
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+              <Input id="vercel-key" label="Vercel AI Gateway key" type="password" placeholder="Vercel AI Gateway API key (vck_...)" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={key} onChange={(e) => setKey(e.target.value)} />
               <Button type="submit" variant="primary" busy={busy}>
                 Add
               </Button>
@@ -292,6 +354,18 @@ export function SubscriptionsView() {
           <div className="grid gap-3 xl:grid-cols-2">
             {hub.metaKeys.map((entry) => (
               <MetaRow key={entry.id} entry={entry} onError={setError} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+      {hub.vercelKeys.length > 0 ? (
+        <section>
+          <SectionTitle>
+            vercel · {hub.vercelKeys.length} {hub.vercelKeys.length === 1 ? "key" : "keys"}
+          </SectionTitle>
+          <div className="grid gap-3 xl:grid-cols-2">
+            {hub.vercelKeys.map((entry) => (
+              <VercelRow key={entry.id} entry={entry} onError={setError} />
             ))}
           </div>
         </section>

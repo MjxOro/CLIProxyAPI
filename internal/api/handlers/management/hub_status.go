@@ -91,6 +91,7 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	machines := hubMachines(h.cfg.APIKeys, activity.Clients)
 	geminiKeys := hubGeminiKeys(h.cfg.GeminiKey)
 	metaKeys := hubMetaKeys(h.cfg.MetaKey)
+	vercelKeys := hubVercelKeys(h.cfg.OpenAICompatibility)
 	h.mu.Unlock()
 
 	c.JSON(http.StatusOK, gin.H{
@@ -99,6 +100,7 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 		"machines":     machines,
 		"gemini_keys":  geminiKeys,
 		"meta_keys":    metaKeys,
+		"vercel_keys":  vercelKeys,
 		"rejected":     activity.Rejected,
 	})
 }
