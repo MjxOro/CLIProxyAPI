@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,19 +22,20 @@ import (
 )
 
 type fakeAgyHelper struct {
-	mu              sync.Mutex
-	createCalls     []map[string]any
-	turnCalls       []map[string]any
-	cancelCalls     []string
-	deleteCalls     []string
-	sessions        map[string]agentlogin.SessionSummary
-	nextID          int
-	rejectHostCWD   bool
-	failTurn404Once bool
-	customUsage     *agentlogin.Usage
-	customLastStep  *agentlogin.Usage
-	streamWaitCh    chan struct{}
-	streamStartedCh chan struct{}
+	mu                 sync.Mutex
+	createCalls        []map[string]any
+	turnCalls          []map[string]any
+	cancelCalls        []string
+	deleteCalls        []string
+	sessions           map[string]agentlogin.SessionSummary
+	nextID             int
+	rejectHostCWD      bool
+	failTurn404Once    bool
+	customUsage        *agentlogin.Usage
+	customLastStep     *agentlogin.Usage
+	customStreamEvents []map[string]any
+	streamWaitCh       chan struct{}
+	streamStartedCh    chan struct{}
 }
 
 func newFakeAgyHelper(t *testing.T) (*fakeAgyHelper, *httptest.Server) {
@@ -107,7 +109,31 @@ func newFakeAgyHelper(t *testing.T) (*fakeAgyHelper, *httptest.Server) {
 			return
 		}
 		sess.TurnsCount++
+		if rawAtts, okAtts := body["attachments"].([]any); okAtts {
+			seen := make(map[string]struct{}, len(sess.StagedAttachmentDigests))
+			for _, d := range sess.StagedAttachmentDigests {
+				seen[d] = struct{}{}
+			}
+			for _, rawItem := range rawAtts {
+				item, _ := rawItem.(map[string]any)
+				b64, _ := item["data_base64"].(string)
+				if d, errD := agentlogin.TurnAttachmentDigest(agentlogin.TurnAttachment{DataBase64: b64}); errD == nil && d != "" {
+					if _, exists := seen[d]; !exists {
+						seen[d] = struct{}{}
+						sess.StagedAttachmentDigests = append(sess.StagedAttachmentDigests, d)
+					}
+				}
+			}
+		}
 		f.sessions[id] = sess
+		sessSnap := sess
+		if len(sess.StagedAttachmentDigests) > 0 {
+			sessSnap.StagedAttachmentDigests = append([]string(nil), sess.StagedAttachmentDigests...)
+		}
+		var customEvents []map[string]any
+		if len(f.customStreamEvents) > 0 {
+			customEvents = append([]map[string]any(nil), f.customStreamEvents...)
+		}
 		waitCh := f.streamWaitCh
 		startedCh := f.streamStartedCh
 		f.mu.Unlock()
@@ -141,13 +167,27 @@ func newFakeAgyHelper(t *testing.T) (*fakeAgyHelper, *httptest.Server) {
 		}
 
 		if !stream {
-			_ = json.NewEncoder(w).Encode(map[string]any{"session": sess, "turn": turn})
+			_ = json.NewEncoder(w).Encode(map[string]any{"session": sessSnap, "turn": turn})
 			return
 		}
 
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		w.WriteHeader(http.StatusOK)
 		flusher, _ := w.(http.Flusher)
+		if len(customEvents) > 0 {
+			for _, ev := range customEvents {
+				_ = json.NewEncoder(w).Encode(ev)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"event":   "turn_complete",
+				"session": sessSnap,
+				"turn":    turn,
+			})
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"event": "step_update",
 			"step_update": map[string]any{
@@ -188,7 +228,7 @@ func newFakeAgyHelper(t *testing.T) (*fakeAgyHelper, *httptest.Server) {
 		})
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"event":   "turn_complete",
-			"session": sess,
+			"session": sessSnap,
 			"turn":    turn,
 		})
 		if flusher != nil {
@@ -942,4 +982,490 @@ func TestAgySessionExecutor_PayloadConfigAppliedBeforeMediaExtraction(t *testing
 	if len(atts) != 1 {
 		t.Fatalf("expected 1 preserved image attachment after payload config, got %d", len(atts))
 	}
+}
+
+func TestAgySessionExecutor_StreamsToolStepProgressWithDeduplication(t *testing.T) {
+	helper, srv := newFakeAgyHelper(t)
+	longQuery := strings.Repeat("q", 200)
+	helper.customStreamEvents = []map[string]any{
+		{
+			"event": "step_update",
+			"step_update": map[string]any{
+				"step_index": 1,
+				"state":      "ACTIVE",
+				"step_type":  "tool",
+				"tool_name":  "run_command",
+				"tool_info": map[string]any{
+					"name":       "run_command",
+					"parameters": map[string]any{"CommandLine": "pwd\necho SECOND_LINE_HIDDEN"},
+				},
+			},
+		},
+		// Duplicate ACTIVE update for step_index 1 must be deduplicated.
+		{
+			"event": "step_update",
+			"step_update": map[string]any{
+				"step_index": 1,
+				"state":      "ACTIVE",
+				"step_type":  "tool",
+				"tool_name":  "run_command",
+				"tool_info": map[string]any{
+					"name":       "run_command",
+					"parameters": map[string]any{"CommandLine": "pwd"},
+				},
+			},
+		},
+		// DONE update for step_index 1 must not re-emit.
+		{
+			"event": "step_update",
+			"step_update": map[string]any{
+				"step_index": 1,
+				"state":      "DONE",
+				"step_type":  "tool",
+				"tool_name":  "run_command",
+			},
+		},
+		// tool_call step type with safe Path field (must not dump Content).
+		{
+			"event": "step_update",
+			"step_update": map[string]any{
+				"step_index": 2,
+				"state":      "ACTIVE",
+				"step_type":  "tool_call",
+				"tool_name":  "write_file",
+				"tool_info": map[string]any{
+					"name": "write_file",
+					"parameters": map[string]any{
+						"Path":    "/repo/main.go",
+						"Content": "TOP_SECRET_FILE_BODY_DO_NOT_LEAK",
+					},
+				},
+			},
+		},
+		{
+			"event": "step_update",
+			"step_update": map[string]any{
+				"step_index": 2,
+				"state":      "DONE",
+				"step_type":  "tool_call",
+				"tool_name":  "write_file",
+			},
+		},
+		// Empty state + fallback to tool_info.name + long query truncated to 140 runes.
+		{
+			"event": "step_update",
+			"step_update": map[string]any{
+				"step_index": 3,
+				"step_type":  "tool",
+				"tool_info": map[string]any{
+					"name":       "search_web",
+					"parameters": map[string]any{"query": longQuery},
+				},
+			},
+		},
+		// toolSummary takes precedence over CommandLine so command args/secrets stay hidden.
+		{
+			"event": "step_update",
+			"step_update": map[string]any{
+				"step_index": 4,
+				"state":      "ACTIVE",
+				"step_type":  "tool",
+				"tool_name":  "run_command",
+				"tool_info": map[string]any{
+					"name": "run_command",
+					"parameters": map[string]any{
+						"toolSummary": "Unit test execution",
+						"CommandLine": "TOKEN=sk-secret go test ./...",
+					},
+				},
+			},
+		},
+		// DONE-only tool step must not emit.
+		{
+			"event": "step_update",
+			"step_update": map[string]any{
+				"step_index": 5,
+				"state":      "DONE",
+				"step_type":  "tool",
+				"tool_name":  "done_only_tool",
+				"tool_info": map[string]any{
+					"name":       "done_only_tool",
+					"parameters": map[string]any{"Path": "/ignored"},
+				},
+			},
+		},
+		{
+			"event": "step_update",
+			"step_update": map[string]any{
+				"step_index": 6,
+				"state":      "ACTIVE",
+				"step_type":  "agent_response",
+				"text_delta": "Finished checks.",
+			},
+		},
+	}
+
+	exec := newTestAgyExecutor(srv, &config.Config{})
+	auth := &cliproxyauth.Auth{ID: AgyHostAuthID, Provider: AgyHostProvider}
+
+	wantTruncatedQuery := strings.Repeat("q", agyMaxToolProgressTargetRunes-3) + "..."
+
+	for _, tc := range []struct {
+		name   string
+		format sdktranslator.Format
+		body   []byte
+	}{
+		{
+			name:   "openai",
+			format: sdktranslator.FormatOpenAI,
+			body:   []byte(`{"model":"agy/gemini-4-neon","stream":true,"messages":[{"role":"user","content":"Run checks"}]}`),
+		},
+		{
+			name:   "claude",
+			format: sdktranslator.FormatClaude,
+			body:   []byte(`{"model":"agy/gemini-4-neon","stream":true,"max_tokens":256,"messages":[{"role":"user","content":"Run checks"}]}`),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, errStream := exec.ExecuteStream(context.Background(), auth, cliproxyexecutor.Request{
+				Model:   "agy/gemini-4-neon",
+				Payload: tc.body,
+			}, cliproxyexecutor.Options{
+				SourceFormat:    tc.format,
+				OriginalRequest: tc.body,
+				Stream:          true,
+				Headers:         http.Header{"X-Session-ID": []string{"tool-stream-" + tc.name}},
+			})
+			if errStream != nil {
+				t.Fatalf("ExecuteStream failed: %v", errStream)
+			}
+
+			var reasoning strings.Builder
+			var content strings.Builder
+			var rawAll strings.Builder
+			for chunk := range res.Chunks {
+				if chunk.Err != nil {
+					t.Fatalf("unexpected stream error: %v", chunk.Err)
+				}
+				rawAll.Write(chunk.Payload)
+				rawAll.WriteByte('\n')
+				for _, line := range strings.Split(string(chunk.Payload), "\n") {
+					trimmed := strings.TrimSpace(line)
+					if trimmed == "" {
+						continue
+					}
+					data := trimmed
+					if strings.HasPrefix(trimmed, "data:") {
+						data = strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+					} else if !strings.HasPrefix(trimmed, "{") {
+						continue
+					}
+					if data == "" || data == "[DONE]" {
+						continue
+					}
+					if tc.format == sdktranslator.FormatOpenAI {
+						reasoning.WriteString(gjson.Get(data, "choices.0.delta.reasoning_content").String())
+						content.WriteString(gjson.Get(data, "choices.0.delta.content").String())
+					} else {
+						reasoning.WriteString(gjson.Get(data, "delta.thinking").String())
+						content.WriteString(gjson.Get(data, "delta.text").String())
+					}
+				}
+			}
+
+			gotReasoning := reasoning.String()
+			gotContent := content.String()
+			gotRaw := rawAll.String()
+
+			if gotCount := strings.Count(gotReasoning, "[tool] run_command: pwd\n"); gotCount != 1 {
+				t.Fatalf("expected [tool] run_command: pwd once in reasoning, got %d:\n%s", gotCount, gotReasoning)
+			}
+			if gotCount := strings.Count(gotReasoning, "[tool] write_file: /repo/main.go\n"); gotCount != 1 {
+				t.Fatalf("expected [tool] write_file: /repo/main.go once in reasoning, got %d:\n%s", gotCount, gotReasoning)
+			}
+			if !strings.Contains(gotReasoning, "[tool] search_web: "+wantTruncatedQuery+"\n") {
+				t.Fatalf("expected truncated search_web progress line in reasoning:\n%s", gotReasoning)
+			}
+			if !strings.Contains(gotReasoning, "[tool] run_command: Unit test execution\n") {
+				t.Fatalf("expected toolSummary progress line in reasoning:\n%s", gotReasoning)
+			}
+			for _, forbidden := range []string{"SECOND_LINE_HIDDEN", "TOP_SECRET_FILE_BODY_DO_NOT_LEAK", "TOKEN=sk-secret", "done_only_tool", longQuery} {
+				if strings.Contains(gotRaw, forbidden) {
+					t.Fatalf("stream output leaked forbidden string %q:\n%s", forbidden, gotRaw)
+				}
+			}
+			if !strings.Contains(gotContent, "Finished checks.") {
+				t.Fatalf("expected final response in content, got %q", gotContent)
+			}
+		})
+	}
+}
+
+func TestAgySessionExecutor_ReusedSessionAlreadyStagedAndUnstagedPriorMediaRecovery(t *testing.T) {
+	helper, srv := newFakeAgyHelper(t)
+	auth := &cliproxyauth.Auth{ID: AgyHostAuthID, Provider: AgyHostProvider}
+
+	receiptB64 := base64.StdEncoding.EncodeToString([]byte{0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02, 0x03})
+	olderB64 := base64.StdEncoding.EncodeToString([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x0a})
+	newerB64 := base64.StdEncoding.EncodeToString([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x0b})
+
+	t.Run("already staged prior image is not re-uploaded across turns or hub restart", func(t *testing.T) {
+		exec1 := newTestAgyExecutor(srv, &config.Config{})
+		headers := http.Header{"X-Session-ID": []string{"staged-media-sess"}}
+
+		turn1 := []byte(fmt.Sprintf(`{
+			"model": "agy/gemini-4-neon",
+			"max_tokens": 512,
+			"messages": [{
+				"role": "user",
+				"content": [
+					{"type": "text", "text": "Log this receipt"},
+					{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": %q}}
+				]
+			}]
+		}`, receiptB64))
+		if _, err := exec1.Execute(context.Background(), auth, cliproxyexecutor.Request{
+			Model: "agy/gemini-4-neon", Payload: turn1,
+		}, cliproxyexecutor.Options{
+			SourceFormat: sdktranslator.FormatClaude, OriginalRequest: turn1, Headers: headers,
+		}); err != nil {
+			t.Fatalf("turn 1 failed: %v", err)
+		}
+
+		// Follow-up turn in same executor must NOT re-upload receipt.
+		turn2 := []byte(fmt.Sprintf(`{
+			"model": "agy/gemini-4-neon",
+			"max_tokens": 512,
+			"messages": [
+				{"role": "user", "content": [
+					{"type": "text", "text": "Log this receipt"},
+					{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": %q}}
+				]},
+				{"role": "assistant", "content": "Logged!"},
+				{"role": "user", "content": "How much tax?"}
+			]
+		}`, receiptB64))
+		if _, err := exec1.Execute(context.Background(), auth, cliproxyexecutor.Request{
+			Model: "agy/gemini-4-neon", Payload: turn2,
+		}, cliproxyexecutor.Options{
+			SourceFormat: sdktranslator.FormatClaude, OriginalRequest: turn2, Headers: headers,
+		}); err != nil {
+			t.Fatalf("turn 2 failed: %v", err)
+		}
+
+		// Simulated hub restart: fresh executor recovers session + StagedAttachmentDigests from GET /agy/sessions.
+		exec2 := newTestAgyExecutor(srv, &config.Config{})
+		turn3 := []byte(fmt.Sprintf(`{
+			"model": "agy/gemini-4-neon",
+			"max_tokens": 512,
+			"messages": [
+				{"role": "user", "content": [
+					{"type": "text", "text": "Log this receipt"},
+					{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": %q}}
+				]},
+				{"role": "assistant", "content": "Logged!"},
+				{"role": "user", "content": "How much tax?"},
+				{"role": "assistant", "content": "$1.20"},
+				{"role": "user", "content": "And the subtotal?"}
+			]
+		}`, receiptB64))
+		if _, err := exec2.Execute(context.Background(), auth, cliproxyexecutor.Request{
+			Model: "agy/gemini-4-neon", Payload: turn3,
+		}, cliproxyexecutor.Options{
+			SourceFormat: sdktranslator.FormatClaude, OriginalRequest: turn3, Headers: headers,
+		}); err != nil {
+			t.Fatalf("turn 3 after restart failed: %v", err)
+		}
+
+		helper.mu.Lock()
+		defer helper.mu.Unlock()
+		if len(helper.turnCalls) != 3 {
+			t.Fatalf("expected 3 turn calls, got %d", len(helper.turnCalls))
+		}
+		if _, hasAtts := helper.turnCalls[1]["attachments"]; hasAtts {
+			t.Fatalf("turn 2 unexpectedly re-uploaded already-staged image: %+v", helper.turnCalls[1]["attachments"])
+		}
+		if _, hasAtts := helper.turnCalls[2]["attachments"]; hasAtts {
+			t.Fatalf("turn 3 after restart unexpectedly re-uploaded already-staged image: %+v", helper.turnCalls[2]["attachments"])
+		}
+	})
+
+	t.Run("pre-media reused session recovers unstaged prior image once then stops re-uploading", func(t *testing.T) {
+		headers := http.Header{"X-Session-ID": []string{"premedia-recovery-sess"}}
+
+		// Turn 1 simulates an older pre-media hub that omitted images and recorded no staged digests.
+		preMediaExec := newTestAgyExecutor(srv, &config.Config{})
+		turn1PreMedia := []byte(`{
+			"model": "agy/gemini-4-neon",
+			"max_tokens": 512,
+			"messages": [{"role": "user", "content": "Log my receipt\n[image attachment omitted]"}]
+		}`)
+		if _, err := preMediaExec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+			Model: "agy/gemini-4-neon", Payload: turn1PreMedia,
+		}, cliproxyexecutor.Options{
+			SourceFormat: sdktranslator.FormatClaude, OriginalRequest: turn1PreMedia, Headers: headers,
+		}); err != nil {
+			t.Fatalf("pre-media turn 1 failed: %v", err)
+		}
+
+		helper.mu.Lock()
+		startCreates := len(helper.createCalls)
+		startTurns := len(helper.turnCalls)
+		preMediaSessionID, _ := helper.turnCalls[startTurns-1]["session_id"].(string)
+		helper.mu.Unlock()
+
+		// Fresh executor after deploy recovers the existing pre-media session (empty staged_attachment_digests).
+		exec := newTestAgyExecutor(srv, &config.Config{})
+
+		// Follow-up ("try again") on reused pre-media session must recover and stage the earlier receipt.
+		retryTurn := []byte(fmt.Sprintf(`{
+			"model": "agy/gemini-4-neon",
+			"max_tokens": 512,
+			"messages": [
+				{"role": "user", "content": [
+					{"type": "text", "text": "Log my receipt"},
+					{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": %q}}
+				]},
+				{"role": "assistant", "content": "I cannot view images."},
+				{"role": "user", "content": "try again"}
+			]
+		}`, receiptB64))
+		if _, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+			Model: "agy/gemini-4-neon", Payload: retryTurn,
+		}, cliproxyexecutor.Options{
+			SourceFormat: sdktranslator.FormatClaude, OriginalRequest: retryTurn, Headers: headers,
+		}); err != nil {
+			t.Fatalf("recovery turn failed: %v", err)
+		}
+
+		// Subsequent follow-up must NOT re-upload the now-staged receipt.
+		nextTurn := []byte(fmt.Sprintf(`{
+			"model": "agy/gemini-4-neon",
+			"max_tokens": 512,
+			"messages": [
+				{"role": "user", "content": [
+					{"type": "text", "text": "Log my receipt"},
+					{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": %q}}
+				]},
+				{"role": "assistant", "content": "I cannot view images."},
+				{"role": "user", "content": "try again"},
+				{"role": "assistant", "content": "Got it, logged $14.50."},
+				{"role": "user", "content": "Thanks!"}
+			]
+		}`, receiptB64))
+		if _, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+			Model: "agy/gemini-4-neon", Payload: nextTurn,
+		}, cliproxyexecutor.Options{
+			SourceFormat: sdktranslator.FormatClaude, OriginalRequest: nextTurn, Headers: headers,
+		}); err != nil {
+			t.Fatalf("post-recovery turn failed: %v", err)
+		}
+
+		helper.mu.Lock()
+		defer helper.mu.Unlock()
+		if len(helper.createCalls) != startCreates {
+			t.Fatalf("expected reuse of %s without creating a new session, got %d new creates", preMediaSessionID, len(helper.createCalls)-startCreates)
+		}
+		if len(helper.turnCalls) != startTurns+2 {
+			t.Fatalf("expected 2 turn calls, got %d", len(helper.turnCalls)-startTurns)
+		}
+		recCall := helper.turnCalls[startTurns]
+		if recCall["session_id"] != preMediaSessionID {
+			t.Fatalf("recovery turn session_id = %v, want %s", recCall["session_id"], preMediaSessionID)
+		}
+		recAtts, _ := recCall["attachments"].([]any)
+		if len(recAtts) != 1 {
+			t.Fatalf("expected 1 recovered attachment on retry turn, got %d: %+v", len(recAtts), recCall["attachments"])
+		}
+		recAtt0, _ := recAtts[0].(map[string]any)
+		if recAtt0["data_base64"] != receiptB64 {
+			t.Fatalf("recovered attachment data_base64 mismatch: %+v", recAtt0)
+		}
+		recPrompt, _ := recCall["prompt"].(string)
+		wantMarker := agentlogin.AttachmentPlaceholder(recAtt0["id"].(string))
+		if !strings.Contains(recPrompt, "try again") || !strings.Contains(recPrompt, "[Earlier attached media not previously staged: "+wantMarker+"]") {
+			t.Fatalf("recovery prompt missing expected delta or placeholder note:\n%s", recPrompt)
+		}
+
+		afterCall := helper.turnCalls[startTurns+1]
+		if _, hasAtts := afterCall["attachments"]; hasAtts {
+			t.Fatalf("post-recovery turn should not re-upload already recovered attachment: %+v", afterCall["attachments"])
+		}
+		if afterPrompt, _ := afterCall["prompt"].(string); afterPrompt != "Thanks!" {
+			t.Fatalf("post-recovery prompt = %q, want %q", afterPrompt, "Thanks!")
+		}
+	})
+
+	t.Run("recovery prioritizes newest unstaged prior attachments within remaining turn budget", func(t *testing.T) {
+		headers := http.Header{"X-Session-ID": []string{"budget-recovery-sess"}}
+
+		// Establish an existing session with no staged attachments.
+		seedExec := newTestAgyExecutor(srv, &config.Config{})
+		turn1 := []byte(`{"model":"agy/gemini-4-neon","max_tokens":512,"messages":[{"role":"user","content":"initial"}]}`)
+		if _, err := seedExec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+			Model: "agy/gemini-4-neon", Payload: turn1,
+		}, cliproxyexecutor.Options{
+			SourceFormat: sdktranslator.FormatClaude, OriginalRequest: turn1, Headers: headers,
+		}); err != nil {
+			t.Fatalf("seed turn 1 failed: %v", err)
+		}
+
+		helper.mu.Lock()
+		startCreates := len(helper.createCalls)
+		startTurns := len(helper.turnCalls)
+		helper.mu.Unlock()
+
+		// Build 19 unique images in the current tail turn so exactly 1 slot remains for prior recovery.
+		var tailParts []string
+		tailParts = append(tailParts, `{"type":"text","text":"new batch"}`)
+		for i := 0; i < agyMaxTurnAttachments-1; i++ {
+			b64 := base64.StdEncoding.EncodeToString([]byte{0x89, 'P', 'N', 'G', byte(i + 10)})
+			tailParts = append(tailParts, fmt.Sprintf(`{"type":"image","source":{"type":"base64","media_type":"image/png","data":%q}}`, b64))
+		}
+		dupTailB64 := base64.StdEncoding.EncodeToString([]byte{0x89, 'P', 'N', 'G', 10})
+
+		body := []byte(fmt.Sprintf(`{
+			"model": "agy/gemini-4-neon",
+			"max_tokens": 512,
+			"messages": [
+				{"role": "user", "content": [
+					{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": %q}},
+					{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": %q}},
+					{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": %q}}
+				]},
+				{"role": "assistant", "content": "noted"},
+				{"role": "user", "content": [%s]}
+			]
+		}`, olderB64, newerB64, dupTailB64, strings.Join(tailParts, ",")))
+
+		exec := newTestAgyExecutor(srv, &config.Config{})
+		if _, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+			Model: "agy/gemini-4-neon", Payload: body,
+		}, cliproxyexecutor.Options{
+			SourceFormat: sdktranslator.FormatClaude, OriginalRequest: body, Headers: headers,
+		}); err != nil {
+			t.Fatalf("budget recovery turn failed: %v", err)
+		}
+
+		helper.mu.Lock()
+		defer helper.mu.Unlock()
+		if len(helper.createCalls) != startCreates {
+			t.Fatalf("expected existing session to be reused, got %d new creates", len(helper.createCalls)-startCreates)
+		}
+		call := helper.turnCalls[startTurns]
+		atts, _ := call["attachments"].([]any)
+		if len(atts) != agyMaxTurnAttachments {
+			t.Fatalf("expected %d attachments (19 tail + 1 newest unstaged prior), got %d", agyMaxTurnAttachments, len(atts))
+		}
+		firstAtt, _ := atts[0].(map[string]any)
+		if firstAtt["data_base64"] != newerB64 {
+			t.Fatalf("expected newest unstaged prior attachment (%q) to fill remaining slot, got %+v", newerB64, firstAtt)
+		}
+		for _, raw := range atts {
+			item, _ := raw.(map[string]any)
+			if item["data_base64"] == olderB64 {
+				t.Fatalf("older unstaged prior attachment should not have been included beyond budget")
+			}
+		}
+	})
 }

@@ -2,7 +2,9 @@ package agentlogin
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,6 +47,25 @@ func AttachmentPlaceholder(id string) string {
 	return "<<AGY_ATTACHMENT:" + id + ">>"
 }
 
+// AttachmentDigest returns the lowercase SHA-256 hex digest of raw attachment bytes.
+func AttachmentDigest(data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// TurnAttachmentDigest decodes att.DataBase64 using attachment validation rules and returns
+// the lowercase SHA-256 hex digest of the decoded bytes.
+func TurnAttachmentDigest(att TurnAttachment) (string, error) {
+	decoded, errDecode := decodeBase64Attachment(att.DataBase64)
+	if errDecode != nil {
+		return "", errDecode
+	}
+	return AttachmentDigest(decoded), nil
+}
+
 type validatedAttachment struct {
 	id        string
 	filename  string
@@ -58,12 +79,26 @@ type stagedAttachment struct {
 	filename  string
 	mediaType string
 	sizeBytes int
+	digest    string
 }
 
 type stagedTurnAttachments struct {
 	sessionDir string
 	files      []stagedAttachment
 	cleanup    func()
+}
+
+func (s *stagedTurnAttachments) digests() []string {
+	if s == nil || len(s.files) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(s.files))
+	for _, f := range s.files {
+		if f.digest != "" {
+			out = append(out, f.digest)
+		}
+	}
+	return out
 }
 
 var errTurnRequestTooLarge = errors.New("request body exceeds 64 MiB limit")
@@ -528,6 +563,7 @@ func (s *Service) stageTurnAttachments(sessionID string, turnIndex int, items []
 			filename:  item.filename,
 			mediaType: item.mediaType,
 			sizeBytes: len(item.data),
+			digest:    AttachmentDigest(item.data),
 		})
 	}
 	return &stagedTurnAttachments{

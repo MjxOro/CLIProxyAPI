@@ -40,15 +40,16 @@ const (
 	// AgyHostAuthID is the synthetic runtime auth ID for the host agy session bridge.
 	AgyHostAuthID = "agy-host"
 
-	agyModelPrefix            = "agy/"
-	agyDefaultMode            = "auto"
-	agyDefaultEffort          = "high"
-	agySessionTitlePref       = "hub-sess:"
-	agyMaxSeedBytes           = 110_000
-	agyMaxTurnAttachments     = 20
-	agyMaxTurnAttachmentBytes = 48 << 20
-	agyCancelTimeout          = 5 * time.Second
-	agyHelperControlWait      = 10 * time.Second
+	agyModelPrefix                = "agy/"
+	agyDefaultMode                = "auto"
+	agyDefaultEffort              = "high"
+	agySessionTitlePref           = "hub-sess:"
+	agyMaxSeedBytes               = 110_000
+	agyMaxTurnAttachments         = 20
+	agyMaxTurnAttachmentBytes     = 48 << 20
+	agyMaxToolProgressTargetRunes = 140
+	agyCancelTimeout              = 5 * time.Second
+	agyHelperControlWait          = 10 * time.Second
 )
 
 var (
@@ -61,10 +62,11 @@ var (
 )
 
 type agySessionBinding struct {
-	sessionID string
-	cwd       string
-	turns     int
-	lastUsed  time.Time
+	sessionID     string
+	cwd           string
+	turns         int
+	lastUsed      time.Time
+	stagedDigests map[string]struct{}
 }
 
 // AgySessionExecutor serves agy/* models on /v1/messages and /v1/chat/completions by
@@ -325,7 +327,7 @@ func (e *AgySessionExecutor) Execute(ctx context.Context, auth *cliproxyauth.Aut
 		return resp, err
 	}
 
-	sessionID, reused, errSession := e.ensureSession(ctx, client, baseURL, prepared)
+	sessionID, reused, stagedDigests, errSession := e.ensureSession(ctx, client, baseURL, prepared)
 	if errSession != nil {
 		err = errSession
 		return resp, err
@@ -336,8 +338,8 @@ func (e *AgySessionExecutor) Execute(ctx context.Context, auth *cliproxyauth.Aut
 		}
 	}()
 
-	prompt, attachments := buildAgyPromptAndAttachments(prepared, reused)
-	turn, statusCode, errTurn := e.runNonStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt, attachments)
+	prompt, attachments := buildAgyPromptAndAttachments(prepared, reused, stagedDigests)
+	turn, respSession, statusCode, errTurn := e.runNonStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt, attachments)
 	if statusCode == http.StatusNotFound && reused {
 		// Session was removed externally on the host helper; recreate and seed once.
 		e.dropBinding(prepared.clientSession, sessionID)
@@ -346,8 +348,8 @@ func (e *AgySessionExecutor) Execute(ctx context.Context, auth *cliproxyauth.Aut
 			err = errSession
 			return resp, err
 		}
-		prompt, attachments = buildAgyPromptAndAttachments(prepared, false)
-		turn, _, errTurn = e.runNonStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt, attachments)
+		prompt, attachments = buildAgyPromptAndAttachments(prepared, false, nil)
+		turn, respSession, _, errTurn = e.runNonStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt, attachments)
 	}
 	if errTurn != nil {
 		err = errTurn
@@ -355,7 +357,7 @@ func (e *AgySessionExecutor) Execute(ctx context.Context, auth *cliproxyauth.Aut
 	}
 
 	if !prepared.ephemeral {
-		e.recordTurnSuccess(prepared.clientSession, sessionID)
+		e.recordTurnSuccess(prepared.clientSession, sessionID, respSession, attachments)
 	}
 
 	clientUsage := selectClientReportedUsage(turn.Usage, turn.LastStepUsage)
@@ -394,13 +396,13 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 		return nil, err
 	}
 
-	sessionID, reused, errSession := e.ensureSession(ctx, client, baseURL, prepared)
+	sessionID, reused, stagedDigests, errSession := e.ensureSession(ctx, client, baseURL, prepared)
 	if errSession != nil {
 		err = errSession
 		return nil, err
 	}
 
-	prompt, attachments := buildAgyPromptAndAttachments(prepared, reused)
+	prompt, attachments := buildAgyPromptAndAttachments(prepared, reused, stagedDigests)
 	httpResp, errOpen := e.openStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt, attachments)
 	if errOpen != nil && reused {
 		var se statusErr
@@ -411,7 +413,7 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 				err = errSession
 				return nil, err
 			}
-			prompt, attachments = buildAgyPromptAndAttachments(prepared, false)
+			prompt, attachments = buildAgyPromptAndAttachments(prepared, false, nil)
 			httpResp, errOpen = e.openStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt, attachments)
 		}
 	}
@@ -426,6 +428,7 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 	claudeInputTokens := helps.NewClaudeInputTokenState(prepared.from, prepared.to, prepared.responseFormat, helps.ApplyPatchOriginalRequest(req, opts))
 	out := make(chan cliproxyexecutor.StreamChunk)
 	activeSessionID := sessionID
+	sentAttachments := attachments
 
 	go func() {
 		defer close(out)
@@ -462,6 +465,8 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 		var lastStepUsage agentlogin.Usage
 		lastStepIndex := -1
 		hasLastStepIndex := false
+		seenToolSteps := make(map[int]struct{})
+		var completedSession *agentlogin.SessionSummary
 		var streamErr error
 
 		emitOpenAIFrame := func(payload []byte) bool {
@@ -502,8 +507,11 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 			Error      string `json:"error"`
 			StepUpdate *struct {
 				StepIndex *int              `json:"step_index"`
+				State     string            `json:"state"`
 				StepType  string            `json:"step_type"`
 				TextDelta string            `json:"text_delta"`
+				ToolName  string            `json:"tool_name"`
+				ToolInfo  *agyStepToolInfo  `json:"tool_info"`
 				Usage     *agentlogin.Usage `json:"usage"`
 			} `json:"step_update"`
 			Result *struct {
@@ -512,7 +520,8 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 				Error    string           `json:"error"`
 				Usage    agentlogin.Usage `json:"usage"`
 			} `json:"result"`
-			Turn *agentlogin.TurnRecord `json:"turn"`
+			Session *agentlogin.SessionSummary `json:"session"`
+			Turn    *agentlogin.TurnRecord     `json:"turn"`
 		}
 
 		reader := bufio.NewReaderSize(httpResp.Body, 64*1024)
@@ -538,18 +547,38 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 										lastStepUsage = *ev.StepUpdate.Usage
 									}
 								}
-								if ev.StepUpdate.TextDelta != "" {
-									switch strings.ToLower(strings.TrimSpace(ev.StepUpdate.StepType)) {
-									case "agent_response":
+								switch strings.ToLower(strings.TrimSpace(ev.StepUpdate.StepType)) {
+								case "agent_response":
+									if ev.StepUpdate.TextDelta != "" {
 										emittedText = true
 										chunk := buildAgyOpenAIChunkJSON(completionID, created, req.Model, ev.StepUpdate.TextDelta, "", "", nil)
 										if !emitOpenAIFrame(chunk) {
 											return
 										}
-									case "thinking", "thought", "agent_thought", "reasoning":
+									}
+								case "thinking", "thought", "agent_thought", "reasoning":
+									if ev.StepUpdate.TextDelta != "" {
 										chunk := buildAgyOpenAIChunkJSON(completionID, created, req.Model, "", ev.StepUpdate.TextDelta, "", nil)
 										if !emitOpenAIFrame(chunk) {
 											return
+										}
+									}
+								case "tool", "tool_call":
+									state := strings.ToUpper(strings.TrimSpace(ev.StepUpdate.State))
+									if state == "" || state == "ACTIVE" {
+										if ev.StepUpdate.StepIndex != nil {
+											if _, seen := seenToolSteps[*ev.StepUpdate.StepIndex]; seen {
+												break
+											}
+										}
+										if progressLine := formatAgyToolStepProgress(ev.StepUpdate.ToolName, ev.StepUpdate.ToolInfo); progressLine != "" {
+											if ev.StepUpdate.StepIndex != nil {
+												seenToolSteps[*ev.StepUpdate.StepIndex] = struct{}{}
+											}
+											chunk := buildAgyOpenAIChunkJSON(completionID, created, req.Model, "", progressLine, "", nil)
+											if !emitOpenAIFrame(chunk) {
+												return
+											}
 										}
 									}
 								}
@@ -561,6 +590,9 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 							}
 							streamErr = statusErr{code: http.StatusBadGateway, msg: msg}
 						case "turn_complete":
+							if ev.Session != nil {
+								completedSession = ev.Session
+							}
 							if ev.Turn != nil {
 								finalUsage = ev.Turn.Usage
 								if ev.Turn.LastStepUsage.InputTokens > 0 || ev.Turn.LastStepUsage.CacheReadTokens > 0 {
@@ -631,7 +663,7 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 		}
 
 		if !prepared.ephemeral {
-			e.recordTurnSuccess(prepared.clientSession, activeSessionID)
+			e.recordTurnSuccess(prepared.clientSession, activeSessionID, completedSession, sentAttachments)
 		}
 		usagePayload := buildAgyOpenAICompletionJSON(req.Model, "", finalUsage)
 		reporter.Publish(ctx, helps.ParseOpenAIUsage(usagePayload))
@@ -641,9 +673,10 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 	return &cliproxyexecutor.StreamResult{Headers: headers, Chunks: out}, nil
 }
 
-func (e *AgySessionExecutor) ensureSession(ctx context.Context, client *http.Client, baseURL string, prepared *agyPreparedRequest) (string, bool, error) {
+func (e *AgySessionExecutor) ensureSession(ctx context.Context, client *http.Client, baseURL string, prepared *agyPreparedRequest) (string, bool, map[string]struct{}, error) {
 	if prepared.ephemeral {
-		return e.createSession(ctx, client, baseURL, prepared, false)
+		id, reused, errCreate := e.createSession(ctx, client, baseURL, prepared, false)
+		return id, reused, nil, errCreate
 	}
 	hasPriorAssistant := prepared.lastAssistant >= 0
 
@@ -651,9 +684,11 @@ func (e *AgySessionExecutor) ensureSession(ctx context.Context, client *http.Cli
 	existing := e.bindings[prepared.clientSession]
 	var boundID string
 	var boundTurns int
+	var boundStaged map[string]struct{}
 	if existing != nil {
 		boundID = existing.sessionID
 		boundTurns = existing.turns
+		boundStaged = cloneDigestSet(existing.stagedDigests)
 	}
 	e.mu.Unlock()
 
@@ -665,7 +700,7 @@ func (e *AgySessionExecutor) ensureSession(ctx context.Context, client *http.Cli
 			e.dropBinding(prepared.clientSession, boundID)
 			go e.deleteSessionAsync(client, baseURL, boundID)
 		} else {
-			return boundID, true, nil
+			return boundID, true, boundStaged, nil
 		}
 	}
 
@@ -673,20 +708,28 @@ func (e *AgySessionExecutor) ensureSession(ctx context.Context, client *http.Cli
 	// cliproxy-agent-login by matching the deterministic title tag if the client already has
 	// prior assistant turns.
 	if hasPriorAssistant {
-		if recoveredID, ok := e.findSessionByTitle(ctx, client, baseURL, prepared.titleTag); ok {
+		if recovered, ok := e.findSessionByTitle(ctx, client, baseURL, prepared.titleTag); ok {
+			staged := digestSetFromSlice(recovered.StagedAttachmentDigests)
+			turns := recovered.TurnsCount
+			if turns < 1 {
+				turns = 1
+			}
 			e.mu.Lock()
 			e.bindings[prepared.clientSession] = &agySessionBinding{
-				sessionID: recoveredID,
-				cwd:       prepared.cwd,
-				turns:     1,
-				lastUsed:  time.Now(),
+				sessionID:     recovered.ID,
+				cwd:           prepared.cwd,
+				turns:         turns,
+				lastUsed:      time.Now(),
+				stagedDigests: staged,
 			}
+			snapshot := cloneDigestSet(staged)
 			e.mu.Unlock()
-			return recoveredID, true, nil
+			return recovered.ID, true, snapshot, nil
 		}
 	}
 
-	return e.createAndBindSession(ctx, client, baseURL, prepared)
+	id, reused, errCreate := e.createAndBindSession(ctx, client, baseURL, prepared)
+	return id, reused, nil, errCreate
 }
 
 func (e *AgySessionExecutor) createAndBindSession(ctx context.Context, client *http.Client, baseURL string, prepared *agyPreparedRequest) (string, bool, error) {
@@ -772,19 +815,19 @@ func (e *AgySessionExecutor) postCreateSession(ctx context.Context, client *http
 	return parsed.Session.ID, httpResp.StatusCode, "", nil
 }
 
-func (e *AgySessionExecutor) findSessionByTitle(ctx context.Context, client *http.Client, baseURL, titleTag string) (string, bool) {
+func (e *AgySessionExecutor) findSessionByTitle(ctx context.Context, client *http.Client, baseURL, titleTag string) (agentlogin.SessionSummary, bool) {
 	if titleTag == "" {
-		return "", false
+		return agentlogin.SessionSummary{}, false
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, agyHelperControlWait)
 	defer cancel()
 	httpReq, errReq := http.NewRequestWithContext(reqCtx, http.MethodGet, baseURL+"/agy/sessions", nil)
 	if errReq != nil {
-		return "", false
+		return agentlogin.SessionSummary{}, false
 	}
 	httpResp, errDo := client.Do(httpReq)
 	if errDo != nil {
-		return "", false
+		return agentlogin.SessionSummary{}, false
 	}
 	defer func() {
 		if errClose := httpResp.Body.Close(); errClose != nil {
@@ -792,25 +835,25 @@ func (e *AgySessionExecutor) findSessionByTitle(ctx context.Context, client *htt
 		}
 	}()
 	if httpResp.StatusCode != http.StatusOK {
-		return "", false
+		return agentlogin.SessionSummary{}, false
 	}
 	var parsed struct {
 		Sessions []agentlogin.SessionSummary `json:"sessions"`
 	}
 	if errDecode := json.NewDecoder(io.LimitReader(httpResp.Body, 4<<20)).Decode(&parsed); errDecode != nil {
-		return "", false
+		return agentlogin.SessionSummary{}, false
 	}
 	// Sessions are returned newest-first by agentlogin; pick the first matching active session
 	// that has already completed at least one turn.
 	for _, s := range parsed.Sessions {
 		if s.Title == titleTag && s.TurnsCount > 0 && strings.TrimSpace(s.ID) != "" {
-			return s.ID, true
+			return s, true
 		}
 	}
-	return "", false
+	return agentlogin.SessionSummary{}, false
 }
 
-func (e *AgySessionExecutor) runNonStreamTurn(ctx context.Context, client *http.Client, baseURL, sessionID, model, effort, prompt string, attachments []agentlogin.TurnAttachment) (agentlogin.TurnRecord, int, error) {
+func (e *AgySessionExecutor) runNonStreamTurn(ctx context.Context, client *http.Client, baseURL, sessionID, model, effort, prompt string, attachments []agentlogin.TurnAttachment) (agentlogin.TurnRecord, *agentlogin.SessionSummary, int, error) {
 	payload := map[string]any{
 		"prompt": prompt,
 		"model":  model,
@@ -823,11 +866,11 @@ func (e *AgySessionExecutor) runNonStreamTurn(ctx context.Context, client *http.
 	}
 	raw, errMarshal := json.Marshal(payload)
 	if errMarshal != nil {
-		return agentlogin.TurnRecord{}, 0, errMarshal
+		return agentlogin.TurnRecord{}, nil, 0, errMarshal
 	}
 	httpReq, errReq := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/agy/sessions/"+url.PathEscape(sessionID)+"/turns", bytes.NewReader(raw))
 	if errReq != nil {
-		return agentlogin.TurnRecord{}, 0, errReq
+		return agentlogin.TurnRecord{}, nil, 0, errReq
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
@@ -846,7 +889,7 @@ func (e *AgySessionExecutor) runNonStreamTurn(ctx context.Context, client *http.
 
 	httpResp, errDo := client.Do(httpReq)
 	if errDo != nil {
-		return agentlogin.TurnRecord{}, http.StatusBadGateway, statusErr{code: http.StatusBadGateway, msg: "agy turn request failed: " + errDo.Error()}
+		return agentlogin.TurnRecord{}, nil, http.StatusBadGateway, statusErr{code: http.StatusBadGateway, msg: "agy turn request failed: " + errDo.Error()}
 	}
 	defer func() {
 		if errClose := httpResp.Body.Close(); errClose != nil {
@@ -855,26 +898,27 @@ func (e *AgySessionExecutor) runNonStreamTurn(ctx context.Context, client *http.
 	}()
 	body, errRead := io.ReadAll(io.LimitReader(httpResp.Body, 16<<20))
 	if errRead != nil {
-		return agentlogin.TurnRecord{}, httpResp.StatusCode, errRead
+		return agentlogin.TurnRecord{}, nil, httpResp.StatusCode, errRead
 	}
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		msg := extractHelperError(body, httpResp.Status)
-		return agentlogin.TurnRecord{}, httpResp.StatusCode, statusErr{code: httpResp.StatusCode, msg: msg}
+		return agentlogin.TurnRecord{}, nil, httpResp.StatusCode, statusErr{code: httpResp.StatusCode, msg: msg}
 	}
 	var parsed struct {
-		Turn agentlogin.TurnRecord `json:"turn"`
+		Session *agentlogin.SessionSummary `json:"session"`
+		Turn    agentlogin.TurnRecord      `json:"turn"`
 	}
 	if errUnmarshal := json.Unmarshal(body, &parsed); errUnmarshal != nil {
-		return agentlogin.TurnRecord{}, http.StatusBadGateway, statusErr{code: http.StatusBadGateway, msg: "invalid turn response from agent helper"}
+		return agentlogin.TurnRecord{}, nil, http.StatusBadGateway, statusErr{code: http.StatusBadGateway, msg: "invalid turn response from agent helper"}
 	}
 	if strings.EqualFold(parsed.Turn.Status, "ERROR") || strings.EqualFold(parsed.Turn.Status, "CANCELLED") {
 		msg := strings.TrimSpace(parsed.Turn.Error)
 		if msg == "" {
 			msg = "agy turn " + strings.ToLower(parsed.Turn.Status)
 		}
-		return parsed.Turn, http.StatusBadGateway, statusErr{code: http.StatusBadGateway, msg: msg}
+		return parsed.Turn, parsed.Session, http.StatusBadGateway, statusErr{code: http.StatusBadGateway, msg: msg}
 	}
-	return parsed.Turn, httpResp.StatusCode, nil
+	return parsed.Turn, parsed.Session, httpResp.StatusCode, nil
 }
 
 func (e *AgySessionExecutor) openStreamTurn(ctx context.Context, client *http.Client, baseURL, sessionID, model, effort, prompt string, attachments []agentlogin.TurnAttachment) (*http.Response, error) {
@@ -951,13 +995,62 @@ func (e *AgySessionExecutor) deleteSessionAsync(client *http.Client, baseURL, se
 	}
 }
 
-func (e *AgySessionExecutor) recordTurnSuccess(clientSession, sessionID string) {
+func (e *AgySessionExecutor) recordTurnSuccess(clientSession, sessionID string, helperSession *agentlogin.SessionSummary, sentAttachments []agentlogin.TurnAttachment) {
+	sentDigests := make([]string, 0, len(sentAttachments))
+	for _, att := range sentAttachments {
+		if digest, errDigest := agentlogin.TurnAttachmentDigest(att); errDigest == nil && digest != "" {
+			sentDigests = append(sentDigests, digest)
+		}
+	}
+
 	e.mu.Lock()
 	if b, ok := e.bindings[clientSession]; ok && b.sessionID == sessionID {
 		b.turns++
 		b.lastUsed = time.Now()
+		if len(sentDigests) > 0 || (helperSession != nil && len(helperSession.StagedAttachmentDigests) > 0) {
+			if b.stagedDigests == nil {
+				b.stagedDigests = make(map[string]struct{})
+			}
+			for _, d := range sentDigests {
+				b.stagedDigests[d] = struct{}{}
+			}
+			if helperSession != nil {
+				for _, d := range helperSession.StagedAttachmentDigests {
+					if trimmed := strings.TrimSpace(d); trimmed != "" {
+						b.stagedDigests[trimmed] = struct{}{}
+					}
+				}
+			}
+		}
 	}
 	e.mu.Unlock()
+}
+
+func digestSetFromSlice(digests []string) map[string]struct{} {
+	if len(digests) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(digests))
+	for _, d := range digests {
+		if trimmed := strings.TrimSpace(d); trimmed != "" {
+			out[trimmed] = struct{}{}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func cloneDigestSet(src map[string]struct{}) map[string]struct{} {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(src))
+	for d := range src {
+		out[d] = struct{}{}
+	}
+	return out
 }
 
 func (e *AgySessionExecutor) dropBinding(clientSession, sessionID string) {
@@ -1480,12 +1573,13 @@ func selectClientReportedUsage(turnUsage, lastStepUsage agentlogin.Usage) agentl
 
 // buildAgyPromptAndAttachments builds the prompt and inline media attachments sent to agy:
 //   - On an existing session (reused=true), sends only the new messages and attachments after
-//     the last assistant message so agy continues its native --conversation trajectory with warm cache.
+//     the last assistant message so agy continues its native --conversation trajectory with warm cache,
+//     while recovering any prior-turn media attachments whose digests were never staged on this session.
 //   - On a new session with prior assistant turns (e.g. switching models mid-session from
 //     Opus to Neon), seeds a bounded summary of earlier turns plus the latest user request,
 //     prioritizing current-turn attachments while retaining recent prior-turn media when budget allows.
 //   - On a clean first turn, sends the user message(s) and their attachments directly.
-func buildAgyPromptAndAttachments(prepared *agyPreparedRequest, reused bool) (string, []agentlogin.TurnAttachment) {
+func buildAgyPromptAndAttachments(prepared *agyPreparedRequest, reused bool, stagedDigests map[string]struct{}) (string, []agentlogin.TurnAttachment) {
 	if prepared == nil || len(prepared.messages) == 0 {
 		return "", nil
 	}
@@ -1493,10 +1587,34 @@ func buildAgyPromptAndAttachments(prepared *agyPreparedRequest, reused bool) (st
 
 	if reused && prepared.lastAssistant >= 0 {
 		tail := msgs[prepared.lastAssistant+1:]
-		if prompt := joinDeltaMessages(tail); prompt != "" || hasAnyAgyAttachments(tail) {
+		prior := msgs[:prepared.lastAssistant+1]
+		prompt := joinDeltaMessages(tail)
+		if prompt != "" || hasAnyAgyAttachments(tail) || hasAnyAgyAttachments(prior) {
 			prompt = truncateAgyPromptTail(prompt, agyMaxSeedBytes)
-			atts := selectAgyTurnAttachments(tail, nil, &prompt)
-			return prompt, atts
+			tailAtts := selectAgyTurnAttachments(tail, nil, &prompt)
+			recovered := selectUnstagedPriorAttachments(prior, tailAtts, stagedDigests)
+			if len(recovered) > 0 {
+				placeholders := make([]string, 0, len(recovered))
+				for _, att := range recovered {
+					placeholders = append(placeholders, agentlogin.AttachmentPlaceholder(att.ID))
+				}
+				note := "[Earlier attached media not previously staged: " + strings.Join(placeholders, ", ") + "]"
+				if len(prompt)+len(note)+2 > agyMaxSeedBytes {
+					prompt = truncateAgyPromptTail(prompt, max(agyMaxSeedBytes-len(note)-2, 0))
+				}
+				if prompt != "" {
+					prompt += "\n\n" + note
+				} else {
+					prompt = note
+				}
+				atts := make([]agentlogin.TurnAttachment, 0, len(recovered)+len(tailAtts))
+				atts = append(atts, recovered...)
+				atts = append(atts, tailAtts...)
+				return prompt, atts
+			}
+			if prompt != "" || len(tailAtts) > 0 {
+				return prompt, tailAtts
+			}
 		}
 	}
 
@@ -1579,6 +1697,141 @@ func hasAnyAgyAttachments(msgs []agyChatMessage) bool {
 
 func estimateAttachmentDecodedBytes(att agentlogin.TurnAttachment) int {
 	return (len(att.DataBase64) * 3) / 4
+}
+
+func selectUnstagedPriorAttachments(prior []agyChatMessage, tailAtts []agentlogin.TurnAttachment, stagedDigests map[string]struct{}) []agentlogin.TurnAttachment {
+	if len(prior) == 0 || len(tailAtts) >= agyMaxTurnAttachments {
+		return nil
+	}
+	totalCount := len(tailAtts)
+	totalBytes := 0
+	covered := make(map[string]struct{}, len(stagedDigests)+len(tailAtts))
+	for d := range stagedDigests {
+		covered[d] = struct{}{}
+	}
+	for _, att := range tailAtts {
+		totalBytes += estimateAttachmentDecodedBytes(att)
+		if digest, errDigest := agentlogin.TurnAttachmentDigest(att); errDigest == nil && digest != "" {
+			covered[digest] = struct{}{}
+		}
+	}
+	if totalBytes >= agyMaxTurnAttachmentBytes {
+		return nil
+	}
+
+	var recovered []agentlogin.TurnAttachment
+	for i := len(prior) - 1; i >= 0 && totalCount < agyMaxTurnAttachments; i-- {
+		atts := prior[i].attachments
+		for j := len(atts) - 1; j >= 0 && totalCount < agyMaxTurnAttachments; j-- {
+			att := atts[j]
+			digest, errDigest := agentlogin.TurnAttachmentDigest(att)
+			if errDigest != nil || digest == "" {
+				continue
+			}
+			if _, seen := covered[digest]; seen {
+				continue
+			}
+			est := estimateAttachmentDecodedBytes(att)
+			if totalBytes+est > agyMaxTurnAttachmentBytes {
+				continue
+			}
+			totalCount++
+			totalBytes += est
+			covered[digest] = struct{}{}
+			recovered = append(recovered, att)
+		}
+	}
+	// Restore chronological order after selecting newest-first within remaining budget.
+	for i, j := 0, len(recovered)-1; i < j; i, j = i+1, j-1 {
+		recovered[i], recovered[j] = recovered[j], recovered[i]
+	}
+	return recovered
+}
+
+type agyStepToolInfo struct {
+	Name       string          `json:"name"`
+	Parameters json.RawMessage `json:"parameters"`
+}
+
+var agyToolTargetKeys = []string{
+	"toolSummary",
+	"Path",
+	"TargetFile",
+	"path",
+	"file_path",
+	"AbsolutePath",
+	"CommandLine",
+	"command",
+	"cmd",
+	"query",
+	"Query",
+	"SearchPath",
+	"DirectoryPath",
+	"directory",
+	"Url",
+	"url",
+}
+
+func formatAgyToolStepProgress(toolName string, info *agyStepToolInfo) string {
+	name := firstNonEmptyLine(toolName)
+	if name == "" && info != nil {
+		name = firstNonEmptyLine(info.Name)
+	}
+	if name == "" {
+		return ""
+	}
+	target := extractAgyToolTarget(info)
+	if target != "" {
+		return fmt.Sprintf("[tool] %s: %s\n", name, target)
+	}
+	return fmt.Sprintf("[tool] %s\n", name)
+}
+
+func extractAgyToolTarget(info *agyStepToolInfo) string {
+	if info == nil || len(bytes.TrimSpace(info.Parameters)) == 0 {
+		return ""
+	}
+	params := gjson.ParseBytes(info.Parameters)
+	if !params.IsObject() {
+		return ""
+	}
+	for _, key := range agyToolTargetKeys {
+		val := params.Get(key)
+		if !val.Exists() || val.Type != gjson.String {
+			continue
+		}
+		if line := firstNonEmptyLine(val.String()); line != "" {
+			return truncateRunes(line, agyMaxToolProgressTargetRunes)
+		}
+	}
+	return ""
+}
+
+func firstNonEmptyLine(raw string) string {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	for _, line := range strings.Split(normalized, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		return strings.Join(strings.Fields(trimmed), " ")
+	}
+	return ""
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
 }
 
 func selectAgyTurnAttachments(primary, secondary []agyChatMessage, prompt *string) []agentlogin.TurnAttachment {

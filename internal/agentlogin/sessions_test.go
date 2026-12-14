@@ -808,3 +808,140 @@ printf '{"event":"result","result":{"conversation_id":"conv-media","status":"SUC
 		t.Fatalf("orphaned attachments dir %s should have been pruned", orphanAtt)
 	}
 }
+
+func TestAgyStagedAttachmentDigestsPersistenceAndCap(t *testing.T) {
+	svc, ts, _ := newSessionTestServer(t)
+
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x01, 0x02}
+	pdfBytes := []byte("%PDF-1.4\n%%EOF\n")
+	jpgBytes := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10}
+	wantPNG := AttachmentDigest(pngBytes)
+	wantPDF := AttachmentDigest(pdfBytes)
+	wantJPG := AttachmentDigest(jpgBytes)
+
+	// Verify TurnAttachmentDigest matches AttachmentDigest for raw bytes (even with whitespace/unpadded base64).
+	gotDigest, errDigest := TurnAttachmentDigest(TurnAttachment{
+		DataBase64: " " + base64.RawStdEncoding.EncodeToString(pngBytes) + "\n",
+	})
+	if errDigest != nil || gotDigest != wantPNG {
+		t.Fatalf("TurnAttachmentDigest = (%q, %v), want %q", gotDigest, errDigest, wantPNG)
+	}
+
+	// Turn 1: stage PNG + PDF via POST /agy/sessions.
+	createPayload, _ := json.Marshal(map[string]any{
+		"title":  "hub-sess:digest-test",
+		"model":  "gemini-4-hydrogen",
+		"effort": "high",
+		"prompt": "inspect " + AttachmentPlaceholder("att_1") + " and " + AttachmentPlaceholder("att_2"),
+		"attachments": []TurnAttachment{
+			{ID: "att_1", Filename: "receipt.png", MediaType: "image/png", DataBase64: base64.StdEncoding.EncodeToString(pngBytes)},
+			{ID: "att_2", Filename: "doc.pdf", MediaType: "application/pdf", DataBase64: base64.StdEncoding.EncodeToString(pdfBytes)},
+		},
+	})
+	resp1, err := http.Post(ts.URL+"/agy/sessions", "application/json", bytes.NewReader(createPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out1 struct {
+		Session SessionDetail `json:"session"`
+		Turn    TurnRecord    `json:"turn"`
+	}
+	if err := json.NewDecoder(resp1.Body).Decode(&out1); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp1.Body.Close()
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("turn 1 status = %d", resp1.StatusCode)
+	}
+	sid := out1.Session.ID
+	if len(out1.Session.StagedAttachmentDigests) != 2 ||
+		out1.Session.StagedAttachmentDigests[0] != wantPNG ||
+		out1.Session.StagedAttachmentDigests[1] != wantPDF {
+		t.Fatalf("turn 1 staged_attachment_digests = %v, want [%s %s]", out1.Session.StagedAttachmentDigests, wantPNG, wantPDF)
+	}
+
+	// Turn 2 (streaming): re-stage PNG + new JPG -> deduplicated with 3 unique digests.
+	turn2Payload, _ := json.Marshal(map[string]any{
+		"prompt": "follow up " + AttachmentPlaceholder("att_3"),
+		"stream": true,
+		"attachments": []TurnAttachment{
+			{ID: "att_1", Filename: "receipt.png", MediaType: "image/png", DataBase64: base64.StdEncoding.EncodeToString(pngBytes)},
+			{ID: "att_3", Filename: "photo.jpg", MediaType: "image/jpeg", DataBase64: base64.StdEncoding.EncodeToString(jpgBytes)},
+		},
+	})
+	resp2, err := http.Post(ts.URL+"/agy/sessions/"+sid+"/turns", "application/json", bytes.NewReader(turn2Payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawStream, err := io.ReadAll(resp2.Body)
+	_ = resp2.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawStream)), "\n")
+	var complete struct {
+		Event   string        `json:"event"`
+		Session SessionDetail `json:"session"`
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &complete); err != nil {
+		t.Fatalf("decode turn_complete: %v", err)
+	}
+	if complete.Event != "turn_complete" {
+		t.Fatalf("final event = %q, want turn_complete", complete.Event)
+	}
+	if len(complete.Session.StagedAttachmentDigests) != 3 ||
+		complete.Session.StagedAttachmentDigests[0] != wantPDF ||
+		complete.Session.StagedAttachmentDigests[1] != wantPNG ||
+		complete.Session.StagedAttachmentDigests[2] != wantJPG {
+		t.Fatalf("turn 2 staged_attachment_digests = %v, want [%s %s %s]", complete.Session.StagedAttachmentDigests, wantPDF, wantPNG, wantJPG)
+	}
+
+	// Reload fresh service from persisted sessions.json and verify both GET /agy/sessions and GET /agy/sessions/{id}.
+	reloaded := New(svc.cfg)
+	defer reloaded.Close()
+	ts2 := httptest.NewServer(reloaded.Handler())
+	defer ts2.Close()
+
+	listResp, err := http.Get(ts2.URL + "/agy/sessions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listOut struct {
+		Sessions []SessionSummary `json:"sessions"`
+	}
+	if err := json.NewDecoder(listResp.Body).Decode(&listOut); err != nil {
+		t.Fatal(err)
+	}
+	_ = listResp.Body.Close()
+	if len(listOut.Sessions) != 1 || len(listOut.Sessions[0].StagedAttachmentDigests) != 3 {
+		t.Fatalf("reloaded GET /agy/sessions staged digests = %+v", listOut.Sessions)
+	}
+
+	getResp, err := http.Get(ts2.URL + "/agy/sessions/" + sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detailOut struct {
+		Session SessionDetail `json:"session"`
+	}
+	if err := json.NewDecoder(getResp.Body).Decode(&detailOut); err != nil {
+		t.Fatal(err)
+	}
+	_ = getResp.Body.Close()
+	if len(detailOut.Session.StagedAttachmentDigests) != 3 || detailOut.Session.StagedAttachmentDigests[2] != wantJPG {
+		t.Fatalf("reloaded GET /agy/sessions/{id} staged digests = %v", detailOut.Session.StagedAttachmentDigests)
+	}
+
+	// Verify mergeStagedAttachmentDigests caps to the most recent N digests.
+	var existing []string
+	for i := 0; i < 205; i++ {
+		existing = mergeStagedAttachmentDigests(existing, []string{AttachmentDigest([]byte{byte(i), byte(i >> 8)})}, maxStagedAttachmentDigest)
+	}
+	if len(existing) != maxStagedAttachmentDigest {
+		t.Fatalf("merged digest cap length = %d, want %d", len(existing), maxStagedAttachmentDigest)
+	}
+	wantLast := AttachmentDigest([]byte{byte(204), 0})
+	if existing[len(existing)-1] != wantLast {
+		t.Fatalf("most recent digest = %q, want %q", existing[len(existing)-1], wantLast)
+	}
+}

@@ -38,6 +38,7 @@ const (
 	maxExtractTotalBytes      = 256 << 20 // 256 MiB uncompressed guard
 	emptyGitTreeHash          = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 	hubSessionTitlePrefix     = "hub-sess:"
+	maxStagedAttachmentDigest = 200
 )
 
 var (
@@ -185,21 +186,22 @@ type TurnRecord struct {
 
 // SessionSummary is the lightweight view of an agy session.
 type SessionSummary struct {
-	ID              string  `json:"id"`
-	Title           string  `json:"title"`
-	Status          string  `json:"status"`
-	Model           string  `json:"model"`
-	Effort          string  `json:"effort"`
-	Mode            string  `json:"mode,omitempty"`
-	WorkspaceKind   string  `json:"workspace_kind"`
-	CWD             string  `json:"cwd"`
-	ConversationID  string  `json:"conversation_id"`
-	TurnsCount      int     `json:"turns_count"`
-	Usage           Usage   `json:"usage"`
-	CacheHitPercent float64 `json:"cache_hit_percent"`
-	CostUSD         float64 `json:"cost_usd"`
-	CreatedAt       string  `json:"created_at"`
-	UpdatedAt       string  `json:"updated_at"`
+	ID                      string   `json:"id"`
+	Title                   string   `json:"title"`
+	Status                  string   `json:"status"`
+	Model                   string   `json:"model"`
+	Effort                  string   `json:"effort"`
+	Mode                    string   `json:"mode,omitempty"`
+	WorkspaceKind           string   `json:"workspace_kind"`
+	CWD                     string   `json:"cwd"`
+	ConversationID          string   `json:"conversation_id"`
+	TurnsCount              int      `json:"turns_count"`
+	Usage                   Usage    `json:"usage"`
+	CacheHitPercent         float64  `json:"cache_hit_percent"`
+	CostUSD                 float64  `json:"cost_usd"`
+	StagedAttachmentDigests []string `json:"staged_attachment_digests,omitempty"`
+	CreatedAt               string   `json:"created_at"`
+	UpdatedAt               string   `json:"updated_at"`
 }
 
 // SessionDetail includes full turn history alongside the session summary.
@@ -361,7 +363,7 @@ func (st *sessionStore) listSummaries() []SessionSummary {
 	defer st.mu.Unlock()
 	out := make([]SessionSummary, 0, len(st.sessions))
 	for _, sess := range st.sessions {
-		out = append(out, sess.SessionSummary)
+		out = append(out, cloneSummary(sess.SessionSummary))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].UpdatedAt != out[j].UpdatedAt {
@@ -506,11 +508,64 @@ func (st *sessionStore) count() int {
 	return len(st.sessions)
 }
 
+func cloneSummary(s SessionSummary) SessionSummary {
+	out := s
+	if len(s.StagedAttachmentDigests) > 0 {
+		out.StagedAttachmentDigests = append([]string(nil), s.StagedAttachmentDigests...)
+	}
+	return out
+}
+
 func cloneDetail(d SessionDetail) SessionDetail {
 	out := d
+	out.SessionSummary = cloneSummary(d.SessionSummary)
 	out.Turns = make([]TurnRecord, len(d.Turns))
 	copy(out.Turns, d.Turns)
 	return out
+}
+
+func mergeStagedAttachmentDigests(existing, added []string, limit int) []string {
+	if len(added) == 0 {
+		return existing
+	}
+	addedSet := make(map[string]struct{}, len(added))
+	cleanAdded := make([]string, 0, len(added))
+	for _, d := range added {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			continue
+		}
+		if _, ok := addedSet[d]; ok {
+			continue
+		}
+		addedSet[d] = struct{}{}
+		cleanAdded = append(cleanAdded, d)
+	}
+	if len(cleanAdded) == 0 {
+		return existing
+	}
+
+	combined := make([]string, 0, len(existing)+len(cleanAdded))
+	seen := make(map[string]struct{}, len(existing)+len(cleanAdded))
+	for _, d := range existing {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			continue
+		}
+		if _, moved := addedSet[d]; moved {
+			continue
+		}
+		if _, ok := seen[d]; ok {
+			continue
+		}
+		seen[d] = struct{}{}
+		combined = append(combined, d)
+	}
+	combined = append(combined, cleanAdded...)
+	if limit > 0 && len(combined) > limit {
+		combined = append([]string(nil), combined[len(combined)-limit:]...)
+	}
+	return combined
 }
 
 func (s *Service) listModels(ctx context.Context, refresh bool) ([]ModelSpec, error) {
@@ -1252,7 +1307,7 @@ func (s *Service) executeTurnHTTP(w http.ResponseWriter, r *http.Request, id str
 		}
 	}
 
-	turn, errLaunch := s.runAgyTurn(runCtx, id, cwd, convID, model, effort, mode, req.Prompt, validatedAttachments, turnIndex, priorUsage, streamWriter, flusher)
+	turn, stagedDigests, errLaunch := s.runAgyTurn(runCtx, id, cwd, convID, model, effort, mode, req.Prompt, validatedAttachments, turnIndex, priorUsage, streamWriter, flusher)
 	cancel()
 
 	s.sessions.mu.Lock()
@@ -1276,6 +1331,9 @@ func (s *Service) executeTurnHTTP(w http.ResponseWriter, r *http.Request, id str
 			sess.Usage.add(turn.Usage)
 			sess.CacheHitPercent = cacheHitPercent(sess.Usage)
 			sess.CostUSD += turn.CostUSD
+			if len(stagedDigests) > 0 && !strings.EqualFold(turn.Status, "ERROR") && !strings.EqualFold(turn.Status, "CANCELLED") {
+				sess.StagedAttachmentDigests = mergeStagedAttachmentDigests(sess.StagedAttachmentDigests, stagedDigests, maxStagedAttachmentDigest)
+			}
 			sess.UpdatedAt = turn.FinishedAt
 			s.sessions.saveLocked()
 		}
@@ -1320,13 +1378,14 @@ func (s *Service) runAgyTurn(
 	priorUsage Usage,
 	streamWriter io.Writer,
 	flusher http.Flusher,
-) (TurnRecord, error) {
+) (TurnRecord, []string, error) {
 	started := time.Now().UTC()
 	staged, errStage := s.stageTurnAttachments(sessionID, turnIndex, attachments)
 	if errStage != nil {
-		return TurnRecord{}, fmt.Errorf("stage attachments: %w", errStage)
+		return TurnRecord{}, nil, fmt.Errorf("stage attachments: %w", errStage)
 	}
 	defer staged.cleanup()
+	stagedDigests := staged.digests()
 	effectivePrompt := applyStagedAttachmentsToPrompt(prompt, staged.files)
 
 	args := []string{
@@ -1351,13 +1410,13 @@ func (s *Service) runAgyTurn(
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, errStdout := cmd.StdoutPipe()
 	if errStdout != nil {
-		return TurnRecord{}, fmt.Errorf("open agy stdout: %w", errStdout)
+		return TurnRecord{}, nil, fmt.Errorf("open agy stdout: %w", errStdout)
 	}
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
 
 	if errStart := cmd.Start(); errStart != nil {
-		return TurnRecord{}, fmt.Errorf("start agy: %w", errStart)
+		return TurnRecord{}, nil, fmt.Errorf("start agy: %w", errStart)
 	}
 	pid := cmd.Process.Pid
 	s.sessions.mu.Lock()
@@ -1549,7 +1608,7 @@ func (s *Service) runAgyTurn(
 		turn.ChangedFiles = changed
 	}
 	diffCancel()
-	return turn, nil
+	return turn, stagedDigests, nil
 }
 
 func (s *Service) handleCancelSession(w http.ResponseWriter, r *http.Request) {
