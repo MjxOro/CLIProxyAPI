@@ -95,6 +95,8 @@ type Service struct {
 	hubStatsStop func()
 	// agyHostStop stops periodic host agy model discovery.
 	agyHostStop func()
+	// openGatewayStop stops periodic OpenGateway model and release-badge discovery.
+	openGatewayStop func()
 
 	// authManager handles legacy authentication operations.
 	authManager *sdkAuth.Manager

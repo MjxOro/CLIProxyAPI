@@ -419,6 +419,59 @@ func (m *Manager) resolveAPIKeyModelAliasWithResult(auth *Auth, requestedModel s
 	return resolveAPIKeyModelAliasWithResult(m.loadAPIKeyModelRouting().config, auth, requestedModel)
 }
 
+func resolveDynamicClientUpstreamModelResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
+	if auth == nil {
+		return OAuthModelAliasResult{}
+	}
+	authID := strings.TrimSpace(auth.ID)
+	requestedModel = strings.TrimSpace(requestedModel)
+	if authID == "" || requestedModel == "" {
+		return OAuthModelAliasResult{}
+	}
+
+	reg := registry.GetGlobalRegistry()
+	if reg == nil {
+		return OAuthModelAliasResult{}
+	}
+
+	prefix := strings.TrimSpace(auth.Prefix)
+	lookup := func(candidate string) string {
+		if upstream := reg.ResolveClientUpstreamModel(authID, candidate); upstream != "" {
+			return upstream
+		}
+		if prefix != "" {
+			return reg.ResolveClientUpstreamModel(authID, prefix+"/"+candidate)
+		}
+		return ""
+	}
+
+	if upstream := lookup(requestedModel); upstream != "" && !strings.EqualFold(upstream, requestedModel) {
+		originalAlias := strings.TrimSpace(thinking.ParseSuffix(requestedModel).ModelName)
+		if originalAlias == "" {
+			originalAlias = requestedModel
+		}
+		return OAuthModelAliasResult{
+			UpstreamModel: upstream,
+			ForceMapping:  true,
+			OriginalAlias: originalAlias,
+		}
+	}
+
+	parsed := thinking.ParseSuffix(requestedModel)
+	base := strings.TrimSpace(parsed.ModelName)
+	if base != "" && base != requestedModel {
+		if upstream := lookup(base); upstream != "" && !strings.EqualFold(upstream, base) {
+			return OAuthModelAliasResult{
+				UpstreamModel: preserveRequestedModelSuffix(requestedModel, upstream),
+				ForceMapping:  true,
+				OriginalAlias: base,
+			}
+		}
+	}
+
+	return OAuthModelAliasResult{}
+}
+
 func resolveAPIKeyModelAliasWithResult(cfg *internalconfig.Config, auth *Auth, requestedModel string) OAuthModelAliasResult {
 	if auth == nil {
 		return OAuthModelAliasResult{}
@@ -431,14 +484,16 @@ func resolveAPIKeyModelAliasWithResult(cfg *internalconfig.Config, auth *Auth, r
 		cfg = &internalconfig.Config{}
 	}
 	models := configuredModelAliasEntries(cfg, auth)
-	if len(models) == 0 {
-		return OAuthModelAliasResult{UpstreamModel: requestedModel}
+	if len(models) > 0 {
+		result := resolveModelAliasResultFromConfigModels(requestedModel, models)
+		if strings.TrimSpace(result.UpstreamModel) != "" && (result.ForceMapping || !strings.EqualFold(result.UpstreamModel, requestedModel)) {
+			return result
+		}
 	}
-	result := resolveModelAliasResultFromConfigModels(requestedModel, models)
-	if strings.TrimSpace(result.UpstreamModel) == "" {
-		return OAuthModelAliasResult{UpstreamModel: requestedModel}
+	if dyn := resolveDynamicClientUpstreamModelResult(auth, requestedModel); dyn.UpstreamModel != "" {
+		return dyn
 	}
-	return result
+	return OAuthModelAliasResult{UpstreamModel: requestedModel}
 }
 
 func configuredModelAliasEntries(cfg *internalconfig.Config, auth *Auth) []modelAliasEntry {
@@ -721,7 +776,7 @@ func (m *Manager) applyAPIKeyModelAliasWithRouting(routing *apiKeyModelRoutingSn
 		return requestedModel
 	}
 
-	if auth.AuthKind() != AuthKindAPIKey {
+	if !isConfiguredModelRoutingAuth(auth) {
 		return requestedModel
 	}
 
@@ -736,7 +791,10 @@ func (m *Manager) applyAPIKeyModelAliasWithRouting(routing *apiKeyModelRoutingSn
 	}
 
 	// Slow path: scan the same config snapshot used to compile the alias table.
-	cfg := routing.config
+	var cfg *internalconfig.Config
+	if routing != nil {
+		cfg = routing.config
+	}
 	if cfg == nil {
 		cfg = &internalconfig.Config{}
 	}
@@ -762,7 +820,13 @@ func (m *Manager) applyAPIKeyModelAliasWithRouting(routing *apiKeyModelRoutingSn
 		upstreamModel = resolveUpstreamModelForOpenAICompatAPIKey(cfg, auth, requestedModel)
 	}
 
-	// Return upstream model if found, otherwise return requested model.
+	// Return explicit static remap if found; otherwise check dynamic client upstream aliases.
+	if upstreamModel != "" && !strings.EqualFold(upstreamModel, requestedModel) {
+		return upstreamModel
+	}
+	if dyn := resolveDynamicClientUpstreamModelResult(auth, requestedModel); dyn.UpstreamModel != "" {
+		return dyn.UpstreamModel
+	}
 	if upstreamModel != "" {
 		return upstreamModel
 	}

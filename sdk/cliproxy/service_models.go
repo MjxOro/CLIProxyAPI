@@ -711,6 +711,9 @@ func cloneModelInfoForCatalogRoute(model *ModelInfo) ModelInfo {
 		}
 		clone.NativeCapabilities = &capabilities
 	}
+	if model.DiscoveryMetadata != nil {
+		clone.DiscoveryMetadata = registry.CloneOpenAIDiscoveryMetadata(model.DiscoveryMetadata)
+	}
 	return clone
 }
 
@@ -865,14 +868,8 @@ func buildConfiguredModelInfo(model modelEntry, ownedBy, modelType string, creat
 	return info
 }
 
-func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []*ModelInfo {
-	if compat == nil {
-		return nil
-	}
-	if len(compat.Models) == 0 {
-		if isVercelGatewayCompat(compat) {
-			return fetchVercelGatewayModels(compat)
-		}
+func buildOpenAICompatibilityStaticModels(compat *config.OpenAICompatibility) []*ModelInfo {
+	if compat == nil || len(compat.Models) == 0 {
 		return nil
 	}
 	now := time.Now().Unix()
@@ -903,6 +900,23 @@ func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []
 		models = append(models, info)
 	}
 	return models
+}
+
+func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []*ModelInfo {
+	if compat == nil {
+		return nil
+	}
+	staticModels := buildOpenAICompatibilityStaticModels(compat)
+	if isOpenGatewayCompat(compat) {
+		return buildOpenGatewayModels(compat, staticModels)
+	}
+	if len(compat.Models) == 0 {
+		if isVercelGatewayCompat(compat) {
+			return fetchVercelGatewayModels(compat)
+		}
+		return nil
+	}
+	return staticModels
 }
 
 func normalizeCompatConfigModalities(raw []string) []string {

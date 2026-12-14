@@ -26,6 +26,14 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+var openAIDiscoveryModelFields = [...]string{
+	"context_window",
+	"max_output_tokens",
+	"input_modalities",
+	"pricing",
+	"metadata",
+}
+
 // OpenAIAPIHandler contains the handlers for OpenAI API endpoints.
 // It holds a pool of clients to interact with the backend service.
 type OpenAIAPIHandler struct {
@@ -81,7 +89,8 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
 	// Get all available models
 	allModels := h.Models()
 
-	// Filter to only include the 4 required fields: id, object, created, owned_by
+	// Include the 4 base fields (id, object, created, owned_by) plus optional
+	// discovery metadata fields emitted for dynamically synced catalogs.
 	filteredModels := make([]map[string]any, len(allModels))
 	for i, model := range allModels {
 		filteredModel := map[string]any{
@@ -97,6 +106,12 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
 		// Add owned_by field if it exists
 		if ownedBy, exists := model["owned_by"]; exists {
 			filteredModel["owned_by"] = ownedBy
+		}
+
+		for _, key := range openAIDiscoveryModelFields {
+			if value, exists := model[key]; exists {
+				filteredModel[key] = value
+			}
 		}
 
 		filteredModels[i] = filteredModel

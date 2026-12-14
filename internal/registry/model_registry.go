@@ -36,6 +36,25 @@ type NativeCapabilities struct {
 	ToolSearch *bool `json:"tool_search,omitempty"`
 }
 
+// OpenAIDiscoveryPricing holds per-token USD price strings compatible with
+// OpenRouter / OpenGateway / OMP /v1/models discovery.
+type OpenAIDiscoveryPricing struct {
+	Prompt          string `json:"prompt,omitempty"`
+	Completion      string `json:"completion,omitempty"`
+	InputCacheRead  string `json:"input_cache_read,omitempty"`
+	InputCacheWrite string `json:"input_cache_write,omitempty"`
+}
+
+// OpenAIDiscoveryMetadata holds optional standard discovery fields emitted on
+// /v1/models for dynamically synced catalogs (e.g. OpenGateway).
+type OpenAIDiscoveryMetadata struct {
+	DisplayName     string                  `json:"display_name,omitempty"`
+	ContextWindow   int                     `json:"context_window,omitempty"`
+	MaxOutputTokens int                     `json:"max_output_tokens,omitempty"`
+	InputModalities []string                `json:"input_modalities,omitempty"`
+	Pricing         *OpenAIDiscoveryPricing `json:"pricing,omitempty"`
+}
+
 // ModelInfo represents information about an available model
 type ModelInfo struct {
 	// ID is the unique identifier for the model
@@ -108,6 +127,19 @@ type ModelInfo struct {
 	// IsCompat enables compatibility handling for this configured API-key model.
 	// It is internal metadata and is not exposed in model listings.
 	IsCompat bool `json:"-"`
+
+	// Hidden marks a model route as callable for backwards compatibility without
+	// advertising it in public /v1/models listings.
+	Hidden bool `json:"-"`
+
+	// UpstreamModelID, when non-empty, specifies the upstream model identifier
+	// for dynamically discovered aliases not listed in static config.yaml.
+	// It is internal routing metadata and must never be exposed in model listings.
+	UpstreamModelID string `json:"-"`
+
+	// DiscoveryMetadata, when non-nil, carries optional standard discovery metadata
+	// emitted on OpenAI /v1/models for dynamically synced catalogs.
+	DiscoveryMetadata *OpenAIDiscoveryMetadata `json:"-"`
 }
 
 // ModelConfig holds optional runtime overrides for a model definition.
@@ -830,6 +862,24 @@ func (r *ModelRegistry) removeModelRegistration(clientID, modelID, provider stri
 	}
 }
 
+// CloneOpenAIDiscoveryMetadata returns a deep copy of meta, or nil if meta is nil.
+func CloneOpenAIDiscoveryMetadata(meta *OpenAIDiscoveryMetadata) *OpenAIDiscoveryMetadata {
+	if meta == nil {
+		return nil
+	}
+	copyMeta := *meta
+	if len(meta.InputModalities) > 0 {
+		copyMeta.InputModalities = append([]string(nil), meta.InputModalities...)
+	} else {
+		copyMeta.InputModalities = nil
+	}
+	if meta.Pricing != nil {
+		copyPricing := *meta.Pricing
+		copyMeta.Pricing = &copyPricing
+	}
+	return &copyMeta
+}
+
 func cloneModelInfo(model *ModelInfo) *ModelInfo {
 	if model == nil {
 		return nil
@@ -871,6 +921,9 @@ func cloneModelInfo(model *ModelInfo) *ModelInfo {
 			}
 		}
 		copyModel.Config = &copyConfig
+	}
+	if model.DiscoveryMetadata != nil {
+		copyModel.DiscoveryMetadata = CloneOpenAIDiscoveryMetadata(model.DiscoveryMetadata)
 	}
 	return &copyModel
 }
@@ -1386,6 +1439,113 @@ func (r *ModelRegistry) ResumeClientModel(clientID, modelID string) {
 	log.Debugf("Resumed client %s for model %s", clientID, modelID)
 }
 
+// ResolveClientUpstreamModel returns the dynamically registered upstream model ID
+// for clientID and modelID, or an empty string if none is configured.
+func (r *ModelRegistry) ResolveClientUpstreamModel(clientID, modelID string) string {
+	if r == nil {
+		return ""
+	}
+	clientID = strings.TrimSpace(clientID)
+	modelID = strings.TrimSpace(modelID)
+	if clientID == "" || modelID == "" {
+		return ""
+	}
+
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+
+	clientInfos := r.clientModelInfos[clientID]
+	if len(clientInfos) == 0 {
+		return ""
+	}
+	if info := clientInfos[modelID]; info != nil {
+		return strings.TrimSpace(info.UpstreamModelID)
+	}
+	for id, info := range clientInfos {
+		if info != nil && strings.EqualFold(strings.TrimSpace(id), modelID) {
+			return strings.TrimSpace(info.UpstreamModelID)
+		}
+	}
+	return ""
+}
+
+// isModelHiddenLocked reports whether modelID is hidden across every registered client.
+func (r *ModelRegistry) isModelHiddenLocked(modelID string) bool {
+	if r == nil || modelID == "" {
+		return false
+	}
+	found := false
+	for _, clientInfos := range r.clientModelInfos {
+		if info := clientInfos[modelID]; info != nil {
+			found = true
+			if !info.Hidden {
+				return false
+			}
+		}
+	}
+	if found {
+		return true
+	}
+	if reg, ok := r.models[modelID]; ok && reg != nil && reg.Info != nil {
+		return reg.Info.Hidden
+	}
+	return false
+}
+
+// isProviderModelHiddenLocked reports whether modelID is hidden across every
+// registered client belonging to provider.
+func (r *ModelRegistry) isProviderModelHiddenLocked(modelID, provider string) bool {
+	if r == nil || modelID == "" {
+		return false
+	}
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		return false
+	}
+	found := false
+	for clientID, clientProvider := range r.clientProviders {
+		if clientProvider != provider {
+			continue
+		}
+		if info := r.clientModelInfos[clientID][modelID]; info != nil {
+			found = true
+			if !info.Hidden {
+				return false
+			}
+		}
+	}
+	return found
+}
+
+// visibleModelInfoLocked returns fallback when it is visible, or deterministically
+// selects a visible client's ModelInfo for modelID (optionally restricted to provider).
+func (r *ModelRegistry) visibleModelInfoLocked(modelID, provider string, fallback *ModelInfo) *ModelInfo {
+	if fallback != nil && !fallback.Hidden {
+		return fallback
+	}
+	if r == nil || modelID == "" {
+		return fallback
+	}
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	var bestClientID string
+	var bestInfo *ModelInfo
+	for clientID, clientInfos := range r.clientModelInfos {
+		if provider != "" && r.clientProviders[clientID] != provider {
+			continue
+		}
+		if info := clientInfos[modelID]; info != nil && !info.Hidden {
+			if bestInfo == nil || clientID < bestClientID {
+				bestClientID = clientID
+				bestInfo = info
+			}
+		}
+	}
+	if bestInfo != nil {
+		return bestInfo
+	}
+	return fallback
+}
+
 // ClientSupportsModel reports whether the client registered support for modelID.
 func (r *ModelRegistry) ClientSupportsModel(clientID, modelID string) bool {
 	clientID = strings.TrimSpace(clientID)
@@ -1548,12 +1708,23 @@ func (r *ModelRegistry) GetAvailableModelInfos() []*ModelInfo {
 	defer r.mutex.RUnlock()
 
 	result := make([]*ModelInfo, 0, len(r.models))
-	for _, registration := range r.models {
+	for modelID, registration := range r.models {
+		if r.isModelHiddenLocked(modelID) {
+			continue
+		}
 		available, _ := modelRegistrationAvailability(registration, now)
 		if !available || registration == nil || registration.Info == nil {
 			continue
 		}
-		result = append(result, cloneModelInfo(registration.Info))
+		info := r.visibleModelInfoLocked(modelID, "", registration.Info)
+		if info == nil {
+			continue
+		}
+		cloned := cloneModelInfo(info)
+		if registration.Info.SupportsWebSearch {
+			cloned.SupportsWebSearch = true
+		}
+		result = append(result, cloned)
 	}
 	sort.Slice(result, func(i, j int) bool {
 		return strings.TrimSpace(result[i].ID) < strings.TrimSpace(result[j].ID)
@@ -1565,7 +1736,10 @@ func (r *ModelRegistry) buildAvailableModelsLocked(handlerType string, now time.
 	models := make([]map[string]any, 0, len(r.models))
 	var expiresAt time.Time
 
-	for _, registration := range r.models {
+	for modelID, registration := range r.models {
+		if r.isModelHiddenLocked(modelID) {
+			continue
+		}
 		available, registrationExpiresAt := modelRegistrationAvailability(registration, now)
 		if !registrationExpiresAt.IsZero() && (expiresAt.IsZero() || registrationExpiresAt.Before(expiresAt)) {
 			expiresAt = registrationExpiresAt
@@ -1574,7 +1748,8 @@ func (r *ModelRegistry) buildAvailableModelsLocked(handlerType string, now time.
 			continue
 		}
 
-		model := r.convertModelToMap(registration.Info, handlerType)
+		info := r.visibleModelInfoLocked(modelID, "", registration.Info)
+		model := r.convertModelToMap(info, handlerType)
 		if model != nil {
 			models = append(models, model)
 		}
@@ -1613,6 +1788,12 @@ func cloneModelMapValue(value any) any {
 			copySlice[i] = cloneModelMapValue(entry)
 		}
 		return copySlice
+	case map[string]string:
+		copyMap := make(map[string]string, len(typed))
+		for key, entry := range typed {
+			copyMap[key] = entry
+		}
+		return copyMap
 	case []string:
 		return append([]string(nil), typed...)
 	default:
@@ -1688,6 +1869,9 @@ func (r *ModelRegistry) GetAvailableModelsByProvider(provider string) []*ModelIn
 		if entry == nil || entry.count <= 0 {
 			continue
 		}
+		if r.isProviderModelHiddenLocked(modelID, provider) {
+			continue
+		}
 		registration, ok := r.models[modelID]
 
 		expiredClients := 0
@@ -1735,12 +1919,13 @@ func (r *ModelRegistry) GetAvailableModelsByProvider(provider string) []*ModelIn
 		}
 
 		if effectiveClients > 0 || (availableClients > 0 && (expiredClients > 0 || cooldownSuspended > 0) && otherSuspended == 0) {
-			if entry.info != nil {
-				result = append(result, cloneModelInfo(entry.info))
-				continue
+			info := entry.info
+			if info == nil && ok && registration != nil {
+				info = registration.Info
 			}
-			if ok && registration != nil && registration.Info != nil {
-				result = append(result, cloneModelInfo(registration.Info))
+			info = r.visibleModelInfoLocked(modelID, provider, info)
+			if info != nil {
+				result = append(result, cloneModelInfo(info))
 			}
 		}
 	}
@@ -1901,6 +2086,40 @@ func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string) 
 		}
 		if len(model.SupportedParameters) > 0 {
 			result["supported_parameters"] = append([]string(nil), model.SupportedParameters...)
+		}
+		if dm := model.DiscoveryMetadata; dm != nil {
+			if dm.ContextWindow > 0 {
+				result["context_window"] = dm.ContextWindow
+			}
+			if dm.MaxOutputTokens > 0 {
+				result["max_output_tokens"] = dm.MaxOutputTokens
+			}
+			if len(dm.InputModalities) > 0 {
+				result["input_modalities"] = append([]string(nil), dm.InputModalities...)
+			}
+			if dm.Pricing != nil {
+				pricingMap := make(map[string]string, 4)
+				if prompt := strings.TrimSpace(dm.Pricing.Prompt); prompt != "" {
+					pricingMap["prompt"] = prompt
+				}
+				if completion := strings.TrimSpace(dm.Pricing.Completion); completion != "" {
+					pricingMap["completion"] = completion
+				}
+				if cacheRead := strings.TrimSpace(dm.Pricing.InputCacheRead); cacheRead != "" {
+					pricingMap["input_cache_read"] = cacheRead
+				}
+				if cacheWrite := strings.TrimSpace(dm.Pricing.InputCacheWrite); cacheWrite != "" {
+					pricingMap["input_cache_write"] = cacheWrite
+				}
+				if len(pricingMap) > 0 {
+					result["pricing"] = pricingMap
+				}
+			}
+			if displayName := strings.TrimSpace(dm.DisplayName); displayName != "" {
+				result["metadata"] = map[string]any{
+					"display_name": displayName,
+				}
+			}
 		}
 		return result
 

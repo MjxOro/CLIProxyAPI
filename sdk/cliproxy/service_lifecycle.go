@@ -143,6 +143,9 @@ func (s *Service) Run(ctx context.Context) error {
 	if s.configPath != "" && !homeEnabled && s.agyHostStop == nil {
 		s.agyHostStop = s.startAgyHost(ctx, filepath.Dir(s.configPath))
 	}
+	if !homeEnabled && s.openGatewayStop == nil {
+		s.openGatewayStop = s.startOpenGatewaySync(ctx)
+	}
 	s.syncPluginRuntimeConfig(ctx)
 	if homeEnabled {
 		s.configRuntimeMu.Lock()
@@ -386,6 +389,10 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		if s.agyHostStop != nil {
 			s.agyHostStop()
 			s.agyHostStop = nil
+		}
+		if s.openGatewayStop != nil {
+			s.openGatewayStop()
+			s.openGatewayStop = nil
 		}
 
 		if s.pluginHost != nil {
