@@ -177,12 +177,14 @@ func (s *Service) fetchAgyHostRegistryModels(ctx context.Context, cfg *config.Co
 			displayName = spec.ID
 		}
 		info := &ModelInfo{
-			ID:          id,
-			Object:      "model",
-			Created:     now,
-			OwnedBy:     executor.AgyHostProvider,
-			Type:        executor.AgyHostProvider,
-			DisplayName: displayName,
+			ID:                       id,
+			Object:                   "model",
+			Created:                  now,
+			OwnedBy:                  executor.AgyHostProvider,
+			Type:                     executor.AgyHostProvider,
+			DisplayName:              displayName,
+			SupportedInputModalities: []string{"text", "image", "audio", "video"},
+			ExplicitInputModalities:  true,
 		}
 		if len(spec.Efforts) > 0 {
 			levels := append([]string(nil), spec.Efforts...)

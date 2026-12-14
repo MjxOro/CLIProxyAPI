@@ -77,4 +77,19 @@ func TestSyncAgyHostOnceRegistersModelsAndRespectsExclusions(t *testing.T) {
 	if excl := registry.GetGlobalRegistry().GetModelProviders("agy/gemini-3.8-flash"); len(excl) != 0 {
 		t.Fatalf("expected agy/gemini-3.8-flash to be excluded, got providers %v", excl)
 	}
+	info := registry.GetGlobalRegistry().GetModelInfo("agy/gemini-4-neon", executor.AgyHostProvider)
+	if info == nil || !info.ExplicitInputModalities {
+		t.Fatalf("expected agy/gemini-4-neon model info with explicit input modalities, got %+v", info)
+	}
+	wantModalities := map[string]bool{"text": false, "image": false, "audio": false, "video": false}
+	for _, m := range info.SupportedInputModalities {
+		if _, ok := wantModalities[m]; ok {
+			wantModalities[m] = true
+		}
+	}
+	for mod, seen := range wantModalities {
+		if !seen {
+			t.Fatalf("expected agy/gemini-4-neon SupportedInputModalities %v to include %q", info.SupportedInputModalities, mod)
+		}
+	}
 }

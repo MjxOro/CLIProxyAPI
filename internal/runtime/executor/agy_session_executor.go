@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -39,13 +40,15 @@ const (
 	// AgyHostAuthID is the synthetic runtime auth ID for the host agy session bridge.
 	AgyHostAuthID = "agy-host"
 
-	agyModelPrefix       = "agy/"
-	agyDefaultMode       = "auto"
-	agyDefaultEffort     = "high"
-	agySessionTitlePref  = "hub-sess:"
-	agyMaxSeedBytes      = 110_000
-	agyCancelTimeout     = 5 * time.Second
-	agyHelperControlWait = 10 * time.Second
+	agyModelPrefix            = "agy/"
+	agyDefaultMode            = "auto"
+	agyDefaultEffort          = "high"
+	agySessionTitlePref       = "hub-sess:"
+	agyMaxSeedBytes           = 110_000
+	agyMaxTurnAttachments     = 20
+	agyMaxTurnAttachmentBytes = 48 << 20
+	agyCancelTimeout          = 5 * time.Second
+	agyHelperControlWait      = 10 * time.Second
 )
 
 var (
@@ -226,11 +229,12 @@ type agyPreparedRequest struct {
 }
 
 type agyChatMessage struct {
-	role       string
-	text       string
-	toolCalls  []string
-	toolCallID string
-	toolName   string
+	role        string
+	text        string
+	attachments []agentlogin.TurnAttachment
+	toolCalls   []string
+	toolCallID  string
+	toolName    string
 }
 
 func (e *AgySessionExecutor) prepareRequest(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, stream bool) (*agyPreparedRequest, error) {
@@ -332,8 +336,8 @@ func (e *AgySessionExecutor) Execute(ctx context.Context, auth *cliproxyauth.Aut
 		}
 	}()
 
-	prompt := buildAgyPrompt(prepared, reused)
-	turn, statusCode, errTurn := e.runNonStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt)
+	prompt, attachments := buildAgyPromptAndAttachments(prepared, reused)
+	turn, statusCode, errTurn := e.runNonStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt, attachments)
 	if statusCode == http.StatusNotFound && reused {
 		// Session was removed externally on the host helper; recreate and seed once.
 		e.dropBinding(prepared.clientSession, sessionID)
@@ -342,8 +346,8 @@ func (e *AgySessionExecutor) Execute(ctx context.Context, auth *cliproxyauth.Aut
 			err = errSession
 			return resp, err
 		}
-		prompt = buildAgyPrompt(prepared, false)
-		turn, _, errTurn = e.runNonStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt)
+		prompt, attachments = buildAgyPromptAndAttachments(prepared, false)
+		turn, _, errTurn = e.runNonStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt, attachments)
 	}
 	if errTurn != nil {
 		err = errTurn
@@ -396,8 +400,8 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 		return nil, err
 	}
 
-	prompt := buildAgyPrompt(prepared, reused)
-	httpResp, errOpen := e.openStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt)
+	prompt, attachments := buildAgyPromptAndAttachments(prepared, reused)
+	httpResp, errOpen := e.openStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt, attachments)
 	if errOpen != nil && reused {
 		var se statusErr
 		if errors.As(errOpen, &se) && se.code == http.StatusNotFound {
@@ -407,8 +411,8 @@ func (e *AgySessionExecutor) ExecuteStream(ctx context.Context, auth *cliproxyau
 				err = errSession
 				return nil, err
 			}
-			prompt = buildAgyPrompt(prepared, false)
-			httpResp, errOpen = e.openStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt)
+			prompt, attachments = buildAgyPromptAndAttachments(prepared, false)
+			httpResp, errOpen = e.openStreamTurn(ctx, client, baseURL, sessionID, prepared.nativeModel, prepared.effort, prompt, attachments)
 		}
 	}
 	if errOpen != nil {
@@ -806,13 +810,16 @@ func (e *AgySessionExecutor) findSessionByTitle(ctx context.Context, client *htt
 	return "", false
 }
 
-func (e *AgySessionExecutor) runNonStreamTurn(ctx context.Context, client *http.Client, baseURL, sessionID, model, effort, prompt string) (agentlogin.TurnRecord, int, error) {
+func (e *AgySessionExecutor) runNonStreamTurn(ctx context.Context, client *http.Client, baseURL, sessionID, model, effort, prompt string, attachments []agentlogin.TurnAttachment) (agentlogin.TurnRecord, int, error) {
 	payload := map[string]any{
 		"prompt": prompt,
 		"model":  model,
 		"effort": effort,
 		"mode":   agyDefaultMode,
 		"stream": false,
+	}
+	if len(attachments) > 0 {
+		payload["attachments"] = attachments
 	}
 	raw, errMarshal := json.Marshal(payload)
 	if errMarshal != nil {
@@ -870,13 +877,16 @@ func (e *AgySessionExecutor) runNonStreamTurn(ctx context.Context, client *http.
 	return parsed.Turn, httpResp.StatusCode, nil
 }
 
-func (e *AgySessionExecutor) openStreamTurn(ctx context.Context, client *http.Client, baseURL, sessionID, model, effort, prompt string) (*http.Response, error) {
+func (e *AgySessionExecutor) openStreamTurn(ctx context.Context, client *http.Client, baseURL, sessionID, model, effort, prompt string, attachments []agentlogin.TurnAttachment) (*http.Response, error) {
 	payload := map[string]any{
 		"prompt": prompt,
 		"model":  model,
 		"effort": effort,
 		"mode":   agyDefaultMode,
 		"stream": true,
+	}
+	if len(attachments) > 0 {
+		payload["attachments"] = attachments
 	}
 	raw, errMarshal := json.Marshal(payload)
 	if errMarshal != nil {
@@ -973,16 +983,19 @@ func parseOpenAIMessagesForAgy(payload []byte) []agyChatMessage {
 	}
 	rawMsgs := msgsNode.Array()
 	out := make([]agyChatMessage, 0, len(rawMsgs))
+	nextAttID := 0
 	for _, m := range rawMsgs {
 		role := strings.ToLower(strings.TrimSpace(m.Get("role").String()))
 		if role == "" {
 			continue
 		}
+		text, attachments := extractOpenAIMessageParts(m.Get("content"), &nextAttID)
 		item := agyChatMessage{
-			role:       role,
-			text:       extractOpenAIMessageText(m.Get("content")),
-			toolCallID: strings.TrimSpace(m.Get("tool_call_id").String()),
-			toolName:   strings.TrimSpace(m.Get("name").String()),
+			role:        role,
+			text:        text,
+			attachments: attachments,
+			toolCallID:  strings.TrimSpace(m.Get("tool_call_id").String()),
+			toolName:    strings.TrimSpace(m.Get("name").String()),
 		}
 		if tc := m.Get("tool_calls"); tc.Exists() && tc.IsArray() {
 			for _, call := range tc.Array() {
@@ -1001,35 +1014,294 @@ func parseOpenAIMessagesForAgy(payload []byte) []agyChatMessage {
 	return out
 }
 
-func extractOpenAIMessageText(content gjson.Result) string {
+func extractOpenAIMessageParts(content gjson.Result, nextAttID *int) (string, []agentlogin.TurnAttachment) {
 	if !content.Exists() || content.Type == gjson.Null {
-		return ""
+		return "", nil
 	}
 	if content.Type == gjson.String {
-		return content.String()
+		return content.String(), nil
 	}
 	if !content.IsArray() {
-		return content.Raw
+		return content.Raw, nil
 	}
 	var sb strings.Builder
+	var attachments []agentlogin.TurnAttachment
+	appendLine := func(s string) {
+		if s == "" {
+			return
+		}
+		if sb.Len() > 0 {
+			sb.WriteString("\n")
+		}
+		sb.WriteString(s)
+	}
+	addAttachment := func(filename, mediaType, dataBase64 string) {
+		*nextAttID++
+		id := fmt.Sprintf("att_%d", *nextAttID)
+		attachments = append(attachments, agentlogin.TurnAttachment{
+			ID:         id,
+			Filename:   strings.TrimSpace(filename),
+			MediaType:  strings.TrimSpace(mediaType),
+			DataBase64: strings.TrimSpace(dataBase64),
+		})
+		appendLine(agentlogin.AttachmentPlaceholder(id))
+	}
+
 	for _, part := range content.Array() {
 		pType := strings.ToLower(strings.TrimSpace(part.Get("type").String()))
 		switch pType {
 		case "text", "input_text", "output_text", "":
-			if txt := part.Get("text").String(); txt != "" {
-				if sb.Len() > 0 {
-					sb.WriteString("\n")
+			appendLine(part.Get("text").String())
+
+		case "image_url", "image", "input_image":
+			rawURL, filename, mediaType, b64 := extractAgyImageOrVideoPart(part, "image_url")
+			switch {
+			case b64 != "":
+				addAttachment(filename, mediaType, b64)
+			case rawURL != "":
+				appendLine("[Attached image URL: " + rawURL + "]")
+			default:
+				appendLine("[image attachment unavailable]")
+			}
+
+		case "video_url", "video", "input_video":
+			rawURL, filename, mediaType, b64 := extractAgyImageOrVideoPart(part, "video_url")
+			switch {
+			case b64 != "":
+				addAttachment(filename, mediaType, b64)
+			case rawURL != "":
+				appendLine("[Attached video URL: " + rawURL + "]")
+			default:
+				appendLine("[video attachment unavailable]")
+			}
+
+		case "input_audio", "audio":
+			rawURL, filename, mediaType, b64 := extractAgyAudioPart(part)
+			switch {
+			case b64 != "":
+				addAttachment(filename, mediaType, b64)
+			case rawURL != "":
+				appendLine("[Attached audio URL: " + rawURL + "]")
+			default:
+				appendLine("[audio attachment unavailable]")
+			}
+
+		case "file", "input_file", "document":
+			rawURL, filename, mediaType, b64, inlineText := extractAgyFilePart(part)
+			switch {
+			case inlineText != "":
+				if filename != "" {
+					appendLine(fmt.Sprintf("[Attached document %s]:\n%s", filename, inlineText))
+				} else {
+					appendLine(inlineText)
 				}
-				sb.WriteString(txt)
+			case b64 != "":
+				addAttachment(filename, mediaType, b64)
+			case rawURL != "":
+				if filename != "" {
+					appendLine(fmt.Sprintf("[Attached file (%s) URL: %s]", filename, rawURL))
+				} else {
+					appendLine("[Attached file URL: " + rawURL + "]")
+				}
+			default:
+				appendLine("[file attachment unavailable]")
 			}
-		case "image_url", "image":
-			if sb.Len() > 0 {
-				sb.WriteString("\n")
-			}
-			sb.WriteString("[image attachment omitted]")
 		}
 	}
-	return sb.String()
+	return sb.String(), attachments
+}
+
+func extractAgyImageOrVideoPart(part gjson.Result, nestedKey string) (rawURL, filename, mediaType, dataBase64 string) {
+	filename = firstNonEmptyAgy(part.Get("filename").String(), part.Get("name").String())
+	if nested := part.Get(nestedKey); nested.Exists() {
+		if nested.Type == gjson.String {
+			rawURL = strings.TrimSpace(nested.String())
+		} else {
+			rawURL = strings.TrimSpace(nested.Get("url").String())
+		}
+	}
+	if rawURL == "" {
+		rawURL = strings.TrimSpace(part.Get("url").String())
+	}
+	if rawURL != "" {
+		if mt, b64, ok := parseDataURLToBase64(rawURL, ""); ok {
+			return "", filename, mt, b64
+		}
+		return rawURL, filename, "", ""
+	}
+	if source := part.Get("source"); source.Exists() {
+		switch strings.ToLower(strings.TrimSpace(source.Get("type").String())) {
+		case "base64":
+			data := strings.TrimSpace(source.Get("data").String())
+			if data != "" {
+				return "", filename, strings.TrimSpace(source.Get("media_type").String()), data
+			}
+		case "url":
+			if u := strings.TrimSpace(source.Get("url").String()); u != "" {
+				if mt, b64, ok := parseDataURLToBase64(u, ""); ok {
+					return "", filename, mt, b64
+				}
+				return u, filename, "", ""
+			}
+		}
+	}
+	return "", filename, "", ""
+}
+
+func extractAgyAudioPart(part gjson.Result) (rawURL, filename, mediaType, dataBase64 string) {
+	filename = firstNonEmptyAgy(part.Get("filename").String(), part.Get("name").String())
+	audioNode := part.Get("input_audio")
+	if !audioNode.Exists() {
+		audioNode = part.Get("audio")
+	}
+	format := strings.TrimSpace(firstNonEmptyAgy(audioNode.Get("format").String(), part.Get("format").String()))
+	mediaType = agyAudioMediaTypeFromFormat(format)
+	data := strings.TrimSpace(firstNonEmptyAgy(audioNode.Get("data").String(), part.Get("data").String()))
+	if data != "" {
+		if mt, b64, ok := parseDataURLToBase64(data, mediaType); ok {
+			return "", filename, mt, b64
+		}
+		return "", filename, mediaType, data
+	}
+	u := strings.TrimSpace(firstNonEmptyAgy(
+		part.Get("audio_url.url").String(),
+		part.Get("audio_url").String(),
+		audioNode.Get("url").String(),
+		part.Get("url").String(),
+	))
+	if u != "" {
+		if mt, b64, ok := parseDataURLToBase64(u, mediaType); ok {
+			return "", filename, mt, b64
+		}
+		return u, filename, mediaType, ""
+	}
+	return "", filename, mediaType, ""
+}
+
+func extractAgyFilePart(part gjson.Result) (rawURL, filename, mediaType, dataBase64, inlineText string) {
+	fileNode := part.Get("file")
+	filename = strings.TrimSpace(firstNonEmptyAgy(
+		fileNode.Get("filename").String(),
+		part.Get("filename").String(),
+		part.Get("title").String(),
+		fileNode.Get("name").String(),
+	))
+	fileData := strings.TrimSpace(firstNonEmptyAgy(
+		fileNode.Get("file_data").String(),
+		part.Get("file_data").String(),
+	))
+	if fileData != "" {
+		if mt, b64, ok := parseDataURLToBase64(fileData, ""); ok {
+			return "", filename, mt, b64, ""
+		}
+		return "", filename, strings.TrimSpace(firstNonEmptyAgy(fileNode.Get("mime_type").String(), part.Get("mime_type").String())), fileData, ""
+	}
+	if source := part.Get("source"); source.Exists() {
+		switch strings.ToLower(strings.TrimSpace(source.Get("type").String())) {
+		case "base64":
+			if data := strings.TrimSpace(source.Get("data").String()); data != "" {
+				return "", filename, strings.TrimSpace(source.Get("media_type").String()), data, ""
+			}
+		case "text":
+			if data := source.Get("data").String(); data != "" {
+				return "", filename, strings.TrimSpace(source.Get("media_type").String()), "", data
+			}
+		case "url":
+			if u := strings.TrimSpace(source.Get("url").String()); u != "" {
+				if mt, b64, ok := parseDataURLToBase64(u, ""); ok {
+					return "", filename, mt, b64, ""
+				}
+				return u, filename, "", "", ""
+			}
+		}
+	}
+	fileURL := strings.TrimSpace(firstNonEmptyAgy(
+		fileNode.Get("file_url").String(),
+		part.Get("file_url").String(),
+		fileNode.Get("url").String(),
+		part.Get("url").String(),
+	))
+	if fileURL != "" {
+		if mt, b64, ok := parseDataURLToBase64(fileURL, ""); ok {
+			return "", filename, mt, b64, ""
+		}
+		return fileURL, filename, "", "", ""
+	}
+	return "", filename, "", "", ""
+}
+
+func parseDataURLToBase64(rawURL, fallbackMediaType string) (mediaType, dataBase64 string, ok bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if len(trimmed) < 5 || !strings.EqualFold(trimmed[:5], "data:") {
+		return "", "", false
+	}
+	rest := trimmed[5:]
+	comma := strings.IndexByte(rest, ',')
+	if comma < 0 {
+		return "", "", false
+	}
+	meta := rest[:comma]
+	payload := rest[comma+1:]
+	isBase64 := false
+	parts := strings.Split(meta, ";")
+	if len(parts) > 0 {
+		mediaType = strings.TrimSpace(parts[0])
+		for _, p := range parts[1:] {
+			if strings.EqualFold(strings.TrimSpace(p), "base64") {
+				isBase64 = true
+			}
+		}
+	}
+	if mediaType == "" {
+		mediaType = fallbackMediaType
+	}
+	if isBase64 {
+		dataBase64 = strings.TrimSpace(payload)
+		return mediaType, dataBase64, dataBase64 != ""
+	}
+	decoded, errUnescape := url.PathUnescape(payload)
+	if errUnescape != nil {
+		decoded = payload
+	}
+	if decoded == "" {
+		return "", "", false
+	}
+	return mediaType, base64.StdEncoding.EncodeToString([]byte(decoded)), true
+}
+
+func agyAudioMediaTypeFromFormat(format string) string {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "mp3", "mpeg":
+		return "audio/mpeg"
+	case "wav", "wave":
+		return "audio/wav"
+	case "ogg":
+		return "audio/ogg"
+	case "opus":
+		return "audio/opus"
+	case "flac":
+		return "audio/flac"
+	case "aac":
+		return "audio/aac"
+	case "m4a", "mp4":
+		return "audio/mp4"
+	case "webm":
+		return "audio/webm"
+	default:
+		if strings.Contains(format, "/") {
+			return strings.ToLower(strings.TrimSpace(format))
+		}
+		return "audio/wav"
+	}
+}
+
+func firstNonEmptyAgy(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func extractAgyEffort(parsed thinking.SuffixResult, translated, originalPayload, reqPayload []byte) string {
@@ -1141,8 +1413,15 @@ func resolveAgySessionKey(ctx context.Context, messages []agyChatMessage, cwd st
 	h.Write([]byte(cwd))
 	h.Write([]byte{0})
 	for _, m := range messages {
-		if m.role == "user" && strings.TrimSpace(m.text) != "" {
+		if m.role == "user" && (strings.TrimSpace(m.text) != "" || len(m.attachments) > 0) {
 			h.Write([]byte(strings.TrimSpace(m.text)))
+			for _, att := range m.attachments {
+				h.Write([]byte{0})
+				h.Write([]byte(att.MediaType))
+				h.Write([]byte{0})
+				sum := sha256.Sum256([]byte(att.DataBase64))
+				h.Write(sum[:])
+			}
 			break
 		}
 	}
@@ -1199,43 +1478,54 @@ func selectClientReportedUsage(turnUsage, lastStepUsage agentlogin.Usage) agentl
 	return out
 }
 
-// buildAgyPrompt builds the prompt sent to agy:
-//   - On an existing session (reused=true), sends only the new messages after the last
-//     assistant message so agy continues its native --conversation trajectory with warm cache.
+// buildAgyPromptAndAttachments builds the prompt and inline media attachments sent to agy:
+//   - On an existing session (reused=true), sends only the new messages and attachments after
+//     the last assistant message so agy continues its native --conversation trajectory with warm cache.
 //   - On a new session with prior assistant turns (e.g. switching models mid-session from
-//     Opus to Neon), seeds a bounded summary of earlier turns plus the latest user request.
-//   - On a clean first turn, sends the user message(s) directly.
-func buildAgyPrompt(prepared *agyPreparedRequest, reused bool) string {
+//     Opus to Neon), seeds a bounded summary of earlier turns plus the latest user request,
+//     prioritizing current-turn attachments while retaining recent prior-turn media when budget allows.
+//   - On a clean first turn, sends the user message(s) and their attachments directly.
+func buildAgyPromptAndAttachments(prepared *agyPreparedRequest, reused bool) (string, []agentlogin.TurnAttachment) {
 	if prepared == nil || len(prepared.messages) == 0 {
-		return ""
+		return "", nil
 	}
 	msgs := prepared.messages
 
 	if reused && prepared.lastAssistant >= 0 {
 		tail := msgs[prepared.lastAssistant+1:]
-		if prompt := joinDeltaMessages(tail); prompt != "" {
-			return truncateAgyPromptTail(prompt, agyMaxSeedBytes)
+		if prompt := joinDeltaMessages(tail); prompt != "" || hasAnyAgyAttachments(tail) {
+			prompt = truncateAgyPromptTail(prompt, agyMaxSeedBytes)
+			atts := selectAgyTurnAttachments(tail, nil, &prompt)
+			return prompt, atts
 		}
 	}
 
 	if prepared.lastAssistant < 0 {
 		var parts []string
+		var userMsgs []agyChatMessage
 		for _, m := range msgs {
 			if m.role == "user" {
+				userMsgs = append(userMsgs, m)
 				if t := strings.TrimSpace(m.text); t != "" {
 					parts = append(parts, t)
 				}
 			}
 		}
-		if len(parts) > 0 {
-			return truncateAgyPromptTail(strings.Join(parts, "\n\n"), agyMaxSeedBytes)
+		if len(parts) > 0 || hasAnyAgyAttachments(userMsgs) {
+			prompt := truncateAgyPromptTail(strings.Join(parts, "\n\n"), agyMaxSeedBytes)
+			atts := selectAgyTurnAttachments(userMsgs, nil, &prompt)
+			return prompt, atts
 		}
-		return truncateAgyPromptTail(joinDeltaMessages(msgs), agyMaxSeedBytes)
+		prompt := truncateAgyPromptTail(joinDeltaMessages(msgs), agyMaxSeedBytes)
+		atts := selectAgyTurnAttachments(msgs, nil, &prompt)
+		return prompt, atts
 	}
 
 	// Brand new session mid-conversation (e.g. switched from another model):
 	// include bounded prior history plus the trailing new turn.
-	tail := joinDeltaMessages(msgs[prepared.lastAssistant+1:])
+	tailMsgs := msgs[prepared.lastAssistant+1:]
+	priorMsgs := msgs[:prepared.lastAssistant+1]
+	tail := joinDeltaMessages(tailMsgs)
 	historyBudget := agyMaxSeedBytes - len(tail) - 512
 	var priorLines []string
 	if historyBudget > 1024 {
@@ -1273,7 +1563,96 @@ func buildAgyPrompt(prepared *agyPreparedRequest, reused bool) string {
 	if tail != "" {
 		sb.WriteString(tail)
 	}
-	return truncateAgyPromptTail(strings.TrimSpace(sb.String()), agyMaxSeedBytes)
+	prompt := truncateAgyPromptTail(strings.TrimSpace(sb.String()), agyMaxSeedBytes)
+	atts := selectAgyTurnAttachments(tailMsgs, priorMsgs, &prompt)
+	return prompt, atts
+}
+
+func hasAnyAgyAttachments(msgs []agyChatMessage) bool {
+	for _, m := range msgs {
+		if len(m.attachments) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func estimateAttachmentDecodedBytes(att agentlogin.TurnAttachment) int {
+	return (len(att.DataBase64) * 3) / 4
+}
+
+func selectAgyTurnAttachments(primary, secondary []agyChatMessage, prompt *string) []agentlogin.TurnAttachment {
+	var selectedPrimary []agentlogin.TurnAttachment
+	var selectedSecondary []agentlogin.TurnAttachment
+	selectedIDs := make(map[string]bool)
+	totalBytes := 0
+
+	canAdd := func(att agentlogin.TurnAttachment) bool {
+		if len(selectedPrimary)+len(selectedSecondary) >= agyMaxTurnAttachments {
+			return false
+		}
+		est := estimateAttachmentDecodedBytes(att)
+		if totalBytes+est > agyMaxTurnAttachmentBytes {
+			return false
+		}
+		totalBytes += est
+		return true
+	}
+
+	// Always prioritize current-turn attachments first.
+	for _, m := range primary {
+		for _, att := range m.attachments {
+			if canAdd(att) {
+				selectedPrimary = append(selectedPrimary, att)
+				selectedIDs[att.ID] = true
+			}
+		}
+	}
+
+	// For freshly seeded sessions, include the most recent prior-turn attachments whose
+	// placeholders survived into the seeded prompt, within remaining budget.
+	if len(secondary) > 0 && prompt != nil && *prompt != "" {
+		for i := len(secondary) - 1; i >= 0; i-- {
+			atts := secondary[i].attachments
+			for j := len(atts) - 1; j >= 0; j-- {
+				att := atts[j]
+				if !strings.Contains(*prompt, agentlogin.AttachmentPlaceholder(att.ID)) {
+					continue
+				}
+				if canAdd(att) {
+					selectedSecondary = append(selectedSecondary, att)
+					selectedIDs[att.ID] = true
+				}
+			}
+		}
+		// Restore chronological order for prior-turn attachments.
+		for i, j := 0, len(selectedSecondary)-1; i < j; i, j = i+1, j-1 {
+			selectedSecondary[i], selectedSecondary[j] = selectedSecondary[j], selectedSecondary[i]
+		}
+	}
+
+	// Replace any unselected placeholder so raw internal tokens never reach agy.
+	if prompt != nil && *prompt != "" {
+		replaceUnselected := func(msgs []agyChatMessage, label string) {
+			for _, m := range msgs {
+				for _, att := range m.attachments {
+					if !selectedIDs[att.ID] {
+						*prompt = strings.ReplaceAll(*prompt, agentlogin.AttachmentPlaceholder(att.ID), label)
+					}
+				}
+			}
+		}
+		replaceUnselected(secondary, "[earlier media attachment not included]")
+		replaceUnselected(primary, "[media attachment omitted due to turn attachment limit]")
+	}
+
+	if len(selectedSecondary) == 0 {
+		return selectedPrimary
+	}
+	out := make([]agentlogin.TurnAttachment, 0, len(selectedSecondary)+len(selectedPrimary))
+	out = append(out, selectedSecondary...)
+	out = append(out, selectedPrimary...)
+	return out
 }
 
 func joinDeltaMessages(msgs []agyChatMessage) string {
@@ -1306,7 +1685,7 @@ func joinDeltaMessages(msgs []agyChatMessage) string {
 func formatHistoryLine(m agyChatMessage) string {
 	text := strings.TrimSpace(m.text)
 	if len(text) > 4000 {
-		text = text[:4000] + "\n...[truncated]"
+		text = trimBrokenAttachmentPlaceholder(text[:4000]) + "\n...[truncated]"
 	}
 	switch m.role {
 	case "user":
@@ -1341,6 +1720,18 @@ func formatHistoryLine(m agyChatMessage) string {
 	}
 }
 
+func trimBrokenAttachmentPlaceholder(s string) string {
+	const prefix = "<<AGY_ATTACHMENT:"
+	idx := strings.LastIndex(s, prefix)
+	if idx < 0 {
+		return s
+	}
+	if !strings.Contains(s[idx:], ">>") {
+		return strings.TrimRight(s[:idx], " \t\r\n")
+	}
+	return s
+}
+
 func truncateAgyPromptTail(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
@@ -1350,7 +1741,15 @@ func truncateAgyPromptTail(s string, maxBytes int) string {
 	if keep <= 0 {
 		return s[len(s)-maxBytes:]
 	}
-	return notice + s[len(s)-keep:]
+	kept := s[len(s)-keep:]
+	if head := kept[:min(len(kept), 32)]; strings.Contains(head, ">>") {
+		closeIdx := strings.Index(head, ">>")
+		openIdx := strings.Index(head, "<<")
+		if openIdx < 0 || closeIdx < openIdx {
+			kept = strings.TrimLeft(kept[closeIdx+2:], " \t\r\n")
+		}
+	}
+	return notice + kept
 }
 
 func extractHelperError(body []byte, fallback string) string {

@@ -688,3 +688,258 @@ func TestAgySessionExecutor_DeletesReplacedAndEphemeralCompactionSessions(t *tes
 		t.Fatalf("expected DELETE for replaced sess_1 and ephemeral sess_2, got: %+v", gotDeleted)
 	}
 }
+
+func TestAgySessionExecutor_ForwardsMediaAttachmentsAcrossFormats(t *testing.T) {
+	helper, srv := newFakeAgyHelper(t)
+	exec := newTestAgyExecutor(srv, &config.Config{})
+	auth := &cliproxyauth.Auth{ID: AgyHostAuthID, Provider: AgyHostProvider}
+
+	// 1. Anthropic Messages with base64 photo + PDF document + image-only follow-up + text-only follow-up.
+	headers := http.Header{"X-Claude-Code-Session-Id": []string{"media-claude-session"}}
+	turn1 := []byte(`{
+		"model": "agy/gemini-4-neon",
+		"max_tokens": 1024,
+		"messages": [{
+			"role": "user",
+			"content": [
+				{"type": "text", "text": "Log my Chipotle receipt:"},
+				{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "/9j/4AAQSkZJRg=="}},
+				{"type": "document", "filename": "nutrition.pdf", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0xLjQK"}}
+			]
+		}]
+	}`)
+	if _, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+		Model: "agy/gemini-4-neon", Payload: turn1,
+	}, cliproxyexecutor.Options{
+		SourceFormat: sdktranslator.FormatClaude, OriginalRequest: turn1, Headers: headers,
+	}); err != nil {
+		t.Fatalf("claude media turn 1 failed: %v", err)
+	}
+
+	// Turn 2: text-only follow-up in same session must NOT re-send Turn 1 attachments.
+	turn2 := []byte(`{
+		"model": "agy/gemini-4-neon",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": [
+				{"type": "text", "text": "Log my Chipotle receipt:"},
+				{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "/9j/4AAQSkZJRg=="}}
+			]},
+			{"role": "assistant", "content": "Logged it!"},
+			{"role": "user", "content": "How much protein was that?"}
+		]
+	}`)
+	if _, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+		Model: "agy/gemini-4-neon", Payload: turn2,
+	}, cliproxyexecutor.Options{
+		SourceFormat: sdktranslator.FormatClaude, OriginalRequest: turn2, Headers: headers,
+	}); err != nil {
+		t.Fatalf("claude text follow-up turn 2 failed: %v", err)
+	}
+
+	// Turn 3: image-only follow-up (no text block) via streaming must send ONLY the new image.
+	turn3 := []byte(`{
+		"model": "agy/gemini-4-neon",
+		"max_tokens": 1024,
+		"stream": true,
+		"messages": [
+			{"role": "user", "content": [
+				{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "/9j/4AAQSkZJRg=="}}
+			]},
+			{"role": "assistant", "content": "Logged it!"},
+			{"role": "user", "content": [
+				{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}}
+			]}
+		]
+	}`)
+	streamRes, errStream := exec.ExecuteStream(context.Background(), auth, cliproxyexecutor.Request{
+		Model: "agy/gemini-4-neon", Payload: turn3,
+	}, cliproxyexecutor.Options{
+		SourceFormat: sdktranslator.FormatClaude, OriginalRequest: turn3, Stream: true, Headers: headers,
+	})
+	if errStream != nil {
+		t.Fatalf("claude image-only stream turn 3 failed: %v", errStream)
+	}
+	for chunk := range streamRes.Chunks {
+		if chunk.Err != nil {
+			t.Fatalf("unexpected stream error: %v", chunk.Err)
+		}
+	}
+
+	// 2. OpenAI Chat with image data URL, remote image URL, input_audio, video_url, and file.
+	openAIBody := []byte(`{
+		"model": "agy/gemini-4-neon",
+		"messages": [{
+			"role": "user",
+			"content": [
+				{"type": "text", "text": "Analyze all media"},
+				{"type": "image_url", "image_url": {"url": "data:image/webp;base64,UklGRh4AAABXRUJQ"}},
+				{"type": "image_url", "image_url": {"url": "https://example.com/photo.jpg"}},
+				{"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}},
+				{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAAIGZ0eXA="}},
+				{"type": "file", "file": {"filename": "report.pdf", "file_data": "data:application/pdf;base64,JVBERi0="}}
+			]
+		}]
+	}`)
+	if _, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+		Model: "agy/gemini-4-neon", Payload: openAIBody,
+	}, cliproxyexecutor.Options{
+		SourceFormat: sdktranslator.FormatOpenAI, OriginalRequest: openAIBody,
+		Headers: http.Header{"X-Session-ID": []string{"media-openai-session"}},
+	}); err != nil {
+		t.Fatalf("openai multimodal turn failed: %v", err)
+	}
+
+	helper.mu.Lock()
+	defer helper.mu.Unlock()
+	if len(helper.turnCalls) != 4 {
+		t.Fatalf("expected 4 turn calls, got %d", len(helper.turnCalls))
+	}
+
+	// Assert Turn 1 (Claude JPEG + PDF).
+	t1Prompt, _ := helper.turnCalls[0]["prompt"].(string)
+	if strings.Contains(t1Prompt, "[image attachment omitted]") {
+		t.Fatalf("turn 1 prompt must not omit image: %q", t1Prompt)
+	}
+	t1Atts, _ := helper.turnCalls[0]["attachments"].([]any)
+	if len(t1Atts) != 2 {
+		t.Fatalf("turn 1 attachments count = %d, want 2: %+v", len(t1Atts), helper.turnCalls[0]["attachments"])
+	}
+	att0, _ := t1Atts[0].(map[string]any)
+	att1, _ := t1Atts[1].(map[string]any)
+	if att0["media_type"] != "image/jpeg" || att0["data_base64"] != "/9j/4AAQSkZJRg==" {
+		t.Fatalf("turn 1 attachment 0 mismatch: %+v", att0)
+	}
+	if att1["media_type"] != "application/pdf" || att1["filename"] != "nutrition.pdf" || att1["data_base64"] != "JVBERi0xLjQK" {
+		t.Fatalf("turn 1 attachment 1 mismatch: %+v", att1)
+	}
+	if !strings.Contains(t1Prompt, agentlogin.AttachmentPlaceholder(att0["id"].(string))) {
+		t.Fatalf("turn 1 prompt missing placeholder for att0: %q", t1Prompt)
+	}
+
+	// Assert Turn 2 (text-only follow-up sends no attachments).
+	if _, hasAtts := helper.turnCalls[1]["attachments"]; hasAtts {
+		t.Fatalf("turn 2 text-only follow-up must not re-send Turn 1 attachments: %+v", helper.turnCalls[1]["attachments"])
+	}
+
+	// Assert Turn 3 (image-only streaming follow-up sends ONLY the new PNG).
+	t3Atts, _ := helper.turnCalls[2]["attachments"].([]any)
+	if len(t3Atts) != 1 {
+		t.Fatalf("turn 3 attachments count = %d, want 1: %+v", len(t3Atts), helper.turnCalls[2]["attachments"])
+	}
+	t3Att0, _ := t3Atts[0].(map[string]any)
+	if t3Att0["media_type"] != "image/png" || t3Att0["data_base64"] != "iVBORw0KGgo=" {
+		t.Fatalf("turn 3 attachment mismatch: %+v", t3Att0)
+	}
+
+	// Assert Turn 4 (OpenAI multimodal: webp + wav + mp4 + pdf as attachments, https URL preserved in text).
+	t4Prompt, _ := helper.turnCalls[3]["prompt"].(string)
+	if !strings.Contains(t4Prompt, "https://example.com/photo.jpg") {
+		t.Fatalf("turn 4 prompt should preserve remote image URL: %q", t4Prompt)
+	}
+	t4Atts, _ := helper.turnCalls[3]["attachments"].([]any)
+	if len(t4Atts) != 4 {
+		t.Fatalf("turn 4 attachments count = %d, want 4: %+v", len(t4Atts), helper.turnCalls[3]["attachments"])
+	}
+	wantTypes := []string{"image/webp", "audio/wav", "video/mp4", "application/pdf"}
+	for i, wantType := range wantTypes {
+		item, _ := t4Atts[i].(map[string]any)
+		if item["media_type"] != wantType {
+			t.Fatalf("turn 4 attachment %d media_type = %v, want %q", i, item["media_type"], wantType)
+		}
+	}
+}
+
+func TestAgySessionExecutor_MidConversationSwitchPreservesCurrentAndPriorPhotos(t *testing.T) {
+	helper, srv := newFakeAgyHelper(t)
+	exec := newTestAgyExecutor(srv, &config.Config{})
+	auth := &cliproxyauth.Auth{ID: AgyHostAuthID, Provider: AgyHostProvider}
+
+	// Simulate switching from another model mid-conversation with a photo in prior history AND a new photo in the latest turn.
+	body := []byte(`{
+		"model": "agy/gemini-4-neon",
+		"max_tokens": 1024,
+		"messages": [
+			{"role": "user", "content": [
+				{"type": "text", "text": "Yesterday meal:"},
+				{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "cHJpb3I="}}
+			]},
+			{"role": "assistant", "content": "Logged yesterday's meal."},
+			{"role": "user", "content": [
+				{"type": "text", "text": "Tonight Chipotle bowl:"},
+				{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "Y3VycmVudA=="}}
+			]}
+		]
+	}`)
+	if _, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+		Model: "agy/gemini-4-neon", Payload: body,
+	}, cliproxyexecutor.Options{
+		SourceFormat: sdktranslator.FormatClaude, OriginalRequest: body,
+		Headers: http.Header{"X-Session-ID": []string{"mid-switch-media"}},
+	}); err != nil {
+		t.Fatalf("mid-conversation switch execute failed: %v", err)
+	}
+
+	helper.mu.Lock()
+	defer helper.mu.Unlock()
+	if len(helper.turnCalls) != 1 {
+		t.Fatalf("expected 1 turn call, got %d", len(helper.turnCalls))
+	}
+	atts, _ := helper.turnCalls[0]["attachments"].([]any)
+	if len(atts) != 2 {
+		t.Fatalf("expected both prior and current attachments on fresh seeded session, got %d: %+v", len(atts), atts)
+	}
+	a0, _ := atts[0].(map[string]any)
+	a1, _ := atts[1].(map[string]any)
+	if a0["data_base64"] != "cHJpb3I=" || a1["data_base64"] != "Y3VycmVudA==" {
+		t.Fatalf("expected chronological attachment order [prior, current], got %+v", atts)
+	}
+}
+
+func TestAgySessionExecutor_PayloadConfigAppliedBeforeMediaExtraction(t *testing.T) {
+	helper, srv := newFakeAgyHelper(t)
+	cfg := &config.Config{
+		Payload: config.PayloadConfig{
+			Override: []config.PayloadRule{
+				{
+					Models: []config.PayloadModelRule{{Name: "agy/gemini-4-neon", Protocol: "openai"}},
+					Params: map[string]any{
+						"messages.0.content.0.text": "Overridden instruction",
+					},
+				},
+			},
+		},
+	}
+	exec := newTestAgyExecutor(srv, cfg)
+	auth := &cliproxyauth.Auth{ID: AgyHostAuthID, Provider: AgyHostProvider}
+
+	body := []byte(`{
+		"model": "agy/gemini-4-neon",
+		"messages": [{
+			"role": "user",
+			"content": [
+				{"type": "text", "text": "Original instruction"},
+				{"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+			]
+		}]
+	}`)
+	if _, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
+		Model: "agy/gemini-4-neon", Payload: body,
+	}, cliproxyexecutor.Options{
+		SourceFormat: sdktranslator.FormatOpenAI, OriginalRequest: body,
+		Headers: http.Header{"X-Session-ID": []string{"payload-order-media"}},
+	}); err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+
+	helper.mu.Lock()
+	defer helper.mu.Unlock()
+	gotPrompt, _ := helper.turnCalls[0]["prompt"].(string)
+	if !strings.Contains(gotPrompt, "Overridden instruction") || strings.Contains(gotPrompt, "Original instruction") {
+		t.Fatalf("payload config override was not honored before prompt/media extraction: %q", gotPrompt)
+	}
+	atts, _ := helper.turnCalls[0]["attachments"].([]any)
+	if len(atts) != 1 {
+		t.Fatalf("expected 1 preserved image attachment after payload config, got %d", len(atts))
+	}
+}

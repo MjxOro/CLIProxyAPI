@@ -162,24 +162,25 @@ func estimateCostUSD(model string, u Usage) float64 {
 
 // TurnRecord captures one completed turn inside an agy session.
 type TurnRecord struct {
-	Index           int      `json:"index"`
-	Prompt          string   `json:"prompt"`
-	Response        string   `json:"response"`
-	Status          string   `json:"status"`
-	Error           string   `json:"error,omitempty"`
-	DeniedActions   any      `json:"denied_actions,omitempty"`
-	Model           string   `json:"model"`
-	Effort          string   `json:"effort"`
-	ConversationID  string   `json:"conversation_id"`
-	DurationSeconds float64  `json:"duration_seconds"`
-	NumTurns        int      `json:"num_turns"`
-	Usage           Usage    `json:"usage"`
-	LastStepUsage   Usage    `json:"last_step_usage,omitempty"`
-	CacheHitPercent float64  `json:"cache_hit_percent"`
-	CostUSD         float64  `json:"cost_usd"`
-	ChangedFiles    []string `json:"changed_files,omitempty"`
-	StartedAt       string   `json:"started_at"`
-	FinishedAt      string   `json:"finished_at"`
+	Index           int                     `json:"index"`
+	Prompt          string                  `json:"prompt"`
+	Response        string                  `json:"response"`
+	Status          string                  `json:"status"`
+	Error           string                  `json:"error,omitempty"`
+	DeniedActions   any                     `json:"denied_actions,omitempty"`
+	Model           string                  `json:"model"`
+	Effort          string                  `json:"effort"`
+	ConversationID  string                  `json:"conversation_id"`
+	DurationSeconds float64                 `json:"duration_seconds"`
+	NumTurns        int                     `json:"num_turns"`
+	Usage           Usage                   `json:"usage"`
+	LastStepUsage   Usage                   `json:"last_step_usage,omitempty"`
+	CacheHitPercent float64                 `json:"cache_hit_percent"`
+	CostUSD         float64                 `json:"cost_usd"`
+	Attachments     []TurnAttachmentSummary `json:"attachments,omitempty"`
+	ChangedFiles    []string                `json:"changed_files,omitempty"`
+	StartedAt       string                  `json:"started_at"`
+	FinishedAt      string                  `json:"finished_at"`
 }
 
 // SessionSummary is the lightweight view of an agy session.
@@ -414,6 +415,7 @@ func (st *sessionStore) prune(now time.Time) int {
 	}
 
 	var dirsToRemove []string
+	var prunedIDs []string
 	var activeIDs map[string]struct{}
 	pruned := 0
 
@@ -436,6 +438,7 @@ func (st *sessionStore) prune(now time.Time) int {
 			if sess.WorkspaceKind == "managed" && sess.CWD != "" {
 				dirsToRemove = append(dirsToRemove, sess.CWD)
 			}
+			prunedIDs = append(prunedIDs, id)
 			delete(st.sessions, id)
 			pruned++
 			continue
@@ -456,6 +459,7 @@ func (st *sessionStore) prune(now time.Time) int {
 			if sess.WorkspaceKind == "managed" && sess.CWD != "" {
 				dirsToRemove = append(dirsToRemove, sess.CWD)
 			}
+			prunedIDs = append(prunedIDs, sess.ID)
 			delete(st.sessions, sess.ID)
 			pruned++
 		}
@@ -473,6 +477,7 @@ func (st *sessionStore) prune(now time.Time) int {
 	st.mu.Unlock()
 
 	st.removeManagedWorkspaces(dirsToRemove)
+	st.removeSessionAttachments(prunedIDs)
 
 	if st.cfg.StateDir != "" {
 		wsRoot := filepath.Join(st.cfg.StateDir, "workspaces")
@@ -480,6 +485,14 @@ func (st *sessionStore) prune(now time.Time) int {
 			for _, entry := range entries {
 				if _, ok := activeIDs[entry.Name()]; !ok {
 					removeDir(filepath.Join(wsRoot, entry.Name()))
+				}
+			}
+		}
+		attRoot := filepath.Join(st.cfg.StateDir, "attachments")
+		if entries, errRead := os.ReadDir(attRoot); errRead == nil {
+			for _, entry := range entries {
+				if _, ok := activeIDs[entry.Name()]; !ok {
+					removeDir(filepath.Join(attRoot, entry.Name()))
 				}
 			}
 		}
@@ -924,23 +937,25 @@ func computeDiff(ctx context.Context, dir string) ([]string, string, error) {
 }
 
 type createSessionRequest struct {
-	Title          string `json:"title"`
-	Model          string `json:"model"`
-	Effort         string `json:"effort"`
-	Mode           string `json:"mode"`
-	CWD            string `json:"cwd"`
-	Prompt         string `json:"prompt"`
-	TimeoutSeconds int    `json:"timeout_seconds"`
-	Stream         bool   `json:"stream"`
+	Title          string           `json:"title"`
+	Model          string           `json:"model"`
+	Effort         string           `json:"effort"`
+	Mode           string           `json:"mode"`
+	CWD            string           `json:"cwd"`
+	Prompt         string           `json:"prompt"`
+	Attachments    []TurnAttachment `json:"attachments,omitempty"`
+	TimeoutSeconds int              `json:"timeout_seconds"`
+	Stream         bool             `json:"stream"`
 }
 
 type turnRequest struct {
-	Prompt         string `json:"prompt"`
-	Model          string `json:"model"`
-	Effort         string `json:"effort"`
-	Mode           string `json:"mode"`
-	TimeoutSeconds int    `json:"timeout_seconds"`
-	Stream         bool   `json:"stream"`
+	Prompt         string           `json:"prompt"`
+	Attachments    []TurnAttachment `json:"attachments,omitempty"`
+	Model          string           `json:"model"`
+	Effort         string           `json:"effort"`
+	Mode           string           `json:"mode"`
+	TimeoutSeconds int              `json:"timeout_seconds"`
+	Stream         bool             `json:"stream"`
 }
 
 func validateMode(mode string) error {
@@ -1031,12 +1046,16 @@ func (s *Service) handlePruneSessions(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Service) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var req createSessionRequest
-	if errDecode := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); errDecode != nil && !errors.Is(errDecode, io.EOF) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+	if status, errDecode := decodeJSONBody(w, r, maxTurnRequestBytes, &req, true); errDecode != nil {
+		writeJSON(w, status, map[string]string{"error": errDecode.Error()})
 		return
 	}
 	if errMode := validateMode(req.Mode); errMode != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errMode.Error()})
+		return
+	}
+	if _, status, errAtt := validateTurnAttachments(req.Attachments); errAtt != nil {
+		writeJSON(w, status, map[string]string{"error": errAtt.Error()})
 		return
 	}
 
@@ -1087,6 +1106,7 @@ func (s *Service) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var replacedDirs []string
+	var replacedIDs []string
 	s.sessions.mu.Lock()
 	// When the hub starts a fresh session under the same hub-sess:* title (e.g. after /clear or
 	// compaction), drop any older idle duplicate with the exact same title so sessions don't pile up.
@@ -1096,6 +1116,7 @@ func (s *Service) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 				if oldSess.WorkspaceKind == "managed" && oldSess.CWD != "" {
 					replacedDirs = append(replacedDirs, oldSess.CWD)
 				}
+				replacedIDs = append(replacedIDs, oldID)
 				delete(s.sessions.sessions, oldID)
 			}
 		}
@@ -1105,15 +1126,17 @@ func (s *Service) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	snap := cloneDetail(sess.SessionDetail)
 	s.sessions.mu.Unlock()
 	s.sessions.removeManagedWorkspaces(replacedDirs)
+	s.sessions.removeSessionAttachments(replacedIDs)
 	s.sessions.prune(time.Now().UTC())
 
-	if strings.TrimSpace(req.Prompt) == "" {
+	if strings.TrimSpace(req.Prompt) == "" && len(req.Attachments) == 0 {
 		writeJSON(w, http.StatusCreated, map[string]any{"session": snap})
 		return
 	}
 
 	s.executeTurnHTTP(w, r, id, turnRequest{
 		Prompt:         req.Prompt,
+		Attachments:    req.Attachments,
 		Model:          model,
 		Effort:         effort,
 		Mode:           req.Mode,
@@ -1149,12 +1172,12 @@ func (s *Service) handleRunTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req turnRequest
-	if errDecode := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); errDecode != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+	if status, errDecode := decodeJSONBody(w, r, maxTurnRequestBytes, &req, false); errDecode != nil {
+		writeJSON(w, status, map[string]string{"error": errDecode.Error()})
 		return
 	}
-	if strings.TrimSpace(req.Prompt) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt is required"})
+	if strings.TrimSpace(req.Prompt) == "" && len(req.Attachments) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt or attachments required"})
 		return
 	}
 	if errMode := validateMode(req.Mode); errMode != nil {
@@ -1165,6 +1188,12 @@ func (s *Service) handleRunTurn(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) executeTurnHTTP(w http.ResponseWriter, r *http.Request, id string, req turnRequest) {
+	validatedAttachments, attStatus, errAtt := validateTurnAttachments(req.Attachments)
+	if errAtt != nil {
+		writeJSON(w, attStatus, map[string]string{"error": errAtt.Error()})
+		return
+	}
+
 	timeoutSec := req.TimeoutSeconds
 	if timeoutSec <= 0 {
 		timeoutSec = defaultTurnTimeoutSeconds
@@ -1223,7 +1252,7 @@ func (s *Service) executeTurnHTTP(w http.ResponseWriter, r *http.Request, id str
 		}
 	}
 
-	turn, errLaunch := s.runAgyTurn(runCtx, id, cwd, convID, model, effort, mode, req.Prompt, turnIndex, priorUsage, streamWriter, flusher)
+	turn, errLaunch := s.runAgyTurn(runCtx, id, cwd, convID, model, effort, mode, req.Prompt, validatedAttachments, turnIndex, priorUsage, streamWriter, flusher)
 	cancel()
 
 	s.sessions.mu.Lock()
@@ -1286,17 +1315,28 @@ func (s *Service) executeTurnHTTP(w http.ResponseWriter, r *http.Request, id str
 func (s *Service) runAgyTurn(
 	ctx context.Context,
 	sessionID, cwd, convID, model, effort, mode, prompt string,
+	attachments []validatedAttachment,
 	turnIndex int,
 	priorUsage Usage,
 	streamWriter io.Writer,
 	flusher http.Flusher,
 ) (TurnRecord, error) {
 	started := time.Now().UTC()
+	staged, errStage := s.stageTurnAttachments(sessionID, turnIndex, attachments)
+	if errStage != nil {
+		return TurnRecord{}, fmt.Errorf("stage attachments: %w", errStage)
+	}
+	defer staged.cleanup()
+	effectivePrompt := applyStagedAttachmentsToPrompt(prompt, staged.files)
+
 	args := []string{
 		"--model", model,
 		"--effort", effort,
 		"--dangerously-skip-permissions",
 		"--output-format", "stream-json",
+	}
+	if staged.sessionDir != "" {
+		args = append(args, "--add-dir", staged.sessionDir)
 	}
 	if mode != "" {
 		args = append(args, "--mode", mode)
@@ -1304,7 +1344,7 @@ func (s *Service) runAgyTurn(
 	if convID != "" {
 		args = append(args, "--conversation", convID)
 	}
-	args = append(args, "-p", prompt)
+	args = append(args, "-p", effectivePrompt)
 
 	cmd := exec.Command(s.cfg.Agy, args...)
 	cmd.Dir = cwd
@@ -1363,10 +1403,11 @@ func (s *Service) runAgyTurn(
 
 	turn := TurnRecord{
 		Index:          turnIndex,
-		Prompt:         prompt,
+		Prompt:         effectivePrompt,
 		Model:          model,
 		Effort:         effort,
 		ConversationID: convID,
+		Attachments:    summarizeStagedAttachments(staged.files),
 		StartedAt:      started.Format(time.RFC3339),
 	}
 
@@ -1571,6 +1612,7 @@ func (s *Service) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 			removeDir(cwd)
 		}
 	}
+	s.sessions.removeSessionAttachments([]string{id})
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "session_id": id})
 }
 

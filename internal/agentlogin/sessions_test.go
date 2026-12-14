@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -615,5 +616,195 @@ func TestAgySessionPruneTTLMaxAndDedupe(t *testing.T) {
 	svc.sessions.mu.Unlock()
 	if oldStillThere {
 		t.Fatalf("older idle duplicate session keep1 should have been replaced")
+	}
+}
+
+func TestAgyTurnAttachmentsStagePassAddDirAndCleanup(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	captureLog := filepath.Join(dir, "agy_args.log")
+
+	agyScript := `#!/bin/sh
+set -eu
+if [ "${1:-}" = "models" ]; then
+  printf 'gemini-4-neon-high\tGemini 4 Neon (High)\n'
+  exit 0
+fi
+add_dir=""
+prompt=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --add-dir) add_dir="$2"; shift 2 ;;
+    -p) prompt="$2"; shift 2 ;;
+    --model|--effort|--mode|--output-format|--conversation) shift 2 ;;
+    --dangerously-skip-permissions) shift ;;
+    *) shift ;;
+  esac
+done
+printf 'ADD_DIR=%s\nPROMPT=%s\n---\n' "$add_dir" "$prompt" >> ` + captureLog + `
+printf '{"event":"init","conversation_id":"conv-media"}\n'
+printf '{"event":"result","result":{"conversation_id":"conv-media","status":"SUCCESS","response":"ok\\n","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}\n'
+`
+	agyBin := filepath.Join(dir, "agy")
+	if err := os.WriteFile(agyBin, []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Agy:           agyBin,
+		Script:        "/bin/sh",
+		StateDir:      stateDir,
+		AllowedRoots:  []string{dir},
+		StatusTimeout: 5 * time.Second,
+	})
+	t.Cleanup(svc.Close)
+	ts := httptest.NewServer(svc.Handler())
+	t.Cleanup(ts.Close)
+
+	// Minimal valid PNG and PDF headers.
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d}
+	pdfBytes := []byte("%PDF-1.4\n%%EOF\n")
+	pngB64 := base64.StdEncoding.EncodeToString(pngBytes)
+	pdfB64 := base64.StdEncoding.EncodeToString(pdfBytes)
+
+	// Invalid base64 must be rejected with 400 before creating a session.
+	badResp, err := http.Post(ts.URL+"/agy/sessions", "application/json", strings.NewReader(`{
+		"model":"gemini-4-neon",
+		"prompt":"bad photo",
+		"attachments":[{"id":"att_1","media_type":"image/png","data_base64":"!!!not-base64!!!"}]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid base64 status = %d, want 400", badResp.StatusCode)
+	}
+	if svc.sessions.count() != 0 {
+		t.Fatalf("invalid create must not leak session, count = %d", svc.sessions.count())
+	}
+
+	// Turn 1: create session with PNG (sanitized traversal filename) + PDF (sniffs type) + placeholder.
+	createReq := map[string]any{
+		"title":  "media-test",
+		"model":  "gemini-4-neon",
+		"effort": "high",
+		"prompt": "Check this receipt:\n" + AttachmentPlaceholder("att_1") + "\nand PDF:\n" + AttachmentPlaceholder("att_2"),
+		"attachments": []TurnAttachment{
+			{ID: "att_1", Filename: "../../evil/receipt photo.png", MediaType: "image/png", DataBase64: pngB64},
+			{ID: "att_2", DataBase64: pdfB64},
+		},
+	}
+	rawCreate, _ := json.Marshal(createReq)
+	resp1, err := http.Post(ts.URL+"/agy/sessions", "application/json", bytes.NewReader(rawCreate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp1.Body.Close() }()
+	if resp1.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp1.Body)
+		t.Fatalf("turn 1 status = %d: %s", resp1.StatusCode, b)
+	}
+	var out1 struct {
+		Session SessionDetail `json:"session"`
+		Turn    TurnRecord    `json:"turn"`
+	}
+	if err := json.NewDecoder(resp1.Body).Decode(&out1); err != nil {
+		t.Fatal(err)
+	}
+	sid := out1.Session.ID
+	if len(out1.Turn.Attachments) != 2 {
+		t.Fatalf("turn 1 attachment summaries = %+v, want 2", out1.Turn.Attachments)
+	}
+	if out1.Turn.Attachments[0].Filename != "01_receipt_photo.png" || out1.Turn.Attachments[0].MediaType != "image/png" {
+		t.Fatalf("unexpected attachment 0 summary: %+v", out1.Turn.Attachments[0])
+	}
+	if out1.Turn.Attachments[1].Filename != "02_document.pdf" || out1.Turn.Attachments[1].MediaType != "application/pdf" {
+		t.Fatalf("unexpected attachment 1 summary: %+v", out1.Turn.Attachments[1])
+	}
+	if len(out1.Turn.ChangedFiles) != 0 {
+		t.Fatalf("attachments must not pollute workspace git diff, got changed_files=%v", out1.Turn.ChangedFiles)
+	}
+
+	// Verify files were written under StateDir/attachments/<sid>/turn-001 with exact bytes.
+	attDir := filepath.Join(stateDir, "attachments", sid)
+	gotPNG, err := os.ReadFile(filepath.Join(attDir, "turn-001", "01_receipt_photo.png"))
+	if err != nil || !bytes.Equal(gotPNG, pngBytes) {
+		t.Fatalf("staged PNG mismatch: err=%v len=%d", err, len(gotPNG))
+	}
+	gotPDF, err := os.ReadFile(filepath.Join(attDir, "turn-001", "02_document.pdf"))
+	if err != nil || !bytes.Equal(gotPDF, pdfBytes) {
+		t.Fatalf("staged PDF mismatch: err=%v len=%d", err, len(gotPDF))
+	}
+
+	// Verify sessions.json does not persist raw base64 payloads.
+	stateBytes, err := os.ReadFile(filepath.Join(stateDir, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(stateBytes), pngB64) {
+		t.Fatalf("sessions.json must not persist raw base64 attachment data")
+	}
+
+	// Turn 2: text-only follow-up must still receive --add-dir so agy can revisit Turn 1 media.
+	resp2, err := http.Post(ts.URL+"/agy/sessions/"+sid+"/turns", "application/json", strings.NewReader(`{"prompt":"re-check the receipt total"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("turn 2 status = %d", resp2.StatusCode)
+	}
+
+	// Turn 3: attachment-only turn (no text prompt) must succeed.
+	turn3Req, _ := json.Marshal(map[string]any{
+		"attachments": []TurnAttachment{{MediaType: "image/png", DataBase64: pngB64}},
+	})
+	resp3, err := http.Post(ts.URL+"/agy/sessions/"+sid+"/turns", "application/json", bytes.NewReader(turn3Req))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp3.Body.Close()
+	if resp3.StatusCode != http.StatusOK {
+		t.Fatalf("attachment-only turn 3 status = %d, want 200", resp3.StatusCode)
+	}
+
+	logBytes, err := os.ReadFile(captureLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged := string(logBytes)
+	if strings.Count(logged, "ADD_DIR="+attDir) != 3 {
+		t.Fatalf("expected --add-dir %s on all 3 turns, log:\n%s", attDir, logged)
+	}
+	if strings.Contains(logged, "<<AGY_ATTACHMENT:") {
+		t.Fatalf("raw attachment placeholders leaked into agy prompt:\n%s", logged)
+	}
+	if !strings.Contains(logged, "<attached-media>") || !strings.Contains(logged, "01_receipt_photo.png") {
+		t.Fatalf("expected <attached-media> block with staged filename, log:\n%s", logged)
+	}
+
+	// Deleting session must remove its staged attachments directory.
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/agy/sessions/"+sid, nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = delResp.Body.Close()
+	if _, errStat := os.Stat(attDir); !os.IsNotExist(errStat) {
+		t.Fatalf("attachments dir %s should have been deleted with session", attDir)
+	}
+
+	// Orphaned attachments directory must be cleaned up by prune.
+	orphanAtt := filepath.Join(stateDir, "attachments", "orphaned-session")
+	if err := os.MkdirAll(orphanAtt, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pruneResp, err := http.Post(ts.URL+"/agy/sessions/prune", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = pruneResp.Body.Close()
+	if _, errStat := os.Stat(orphanAtt); !os.IsNotExist(errStat) {
+		t.Fatalf("orphaned attachments dir %s should have been pruned", orphanAtt)
 	}
 }
