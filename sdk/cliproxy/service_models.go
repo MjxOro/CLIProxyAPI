@@ -269,7 +269,7 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 				if providerKey == "" {
 					providerKey = "openai-compatibility"
 				}
-				forcePrefix := cfg.ForceModelPrefix || (strings.TrimSpace(a.Prefix) != "" && isVercelGatewayCompat(compat))
+				forcePrefix := cfg.ForceModelPrefix || (strings.TrimSpace(a.Prefix) != "" && (isVercelGatewayCompat(compat) || isFireworksCompat(compat)))
 				if len(ms) > 0 {
 					ms = s.appendPluginModels(providerKey, ms, nil)
 					published = s.registerResolvedModelsForAuthFenced(a, fence, providerKey, applyModelPrefixes(ms, a.Prefix, forcePrefix))
@@ -292,7 +292,7 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 					if providerKey == "" {
 						providerKey = "openai-compatibility"
 					}
-					forcePrefix := cfg.ForceModelPrefix || (strings.TrimSpace(a.Prefix) != "" && isVercelGatewayProviderName(compatName))
+					forcePrefix := cfg.ForceModelPrefix || (strings.TrimSpace(a.Prefix) != "" && (isVercelGatewayProviderName(compatName) || isFireworksProviderName(compatName)))
 					ms := cached.models
 					if len(ms) > 0 {
 						ms = s.appendPluginModels(providerKey, ms, nil)
@@ -913,6 +913,9 @@ func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []
 	if len(compat.Models) == 0 {
 		if isVercelGatewayCompat(compat) {
 			return fetchVercelGatewayModels(compat)
+		}
+		if isFireworksCompat(compat) {
+			return fetchFireworksModels(compat)
 		}
 		return nil
 	}

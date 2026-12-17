@@ -1,6 +1,6 @@
 "use client";
 
-import type { Account, GeminiKey, MetaKey, QuotaWindow, VercelKey } from "@/lib/api/hub";
+import type { Account, FireworksKey, GeminiKey, MetaKey, QuotaWindow, VercelKey } from "@/lib/api/hub";
 import { accountTitle, healthOf, splitWindows, toneOfUsage, windowLabel } from "@/lib/domain";
 import { isSet, local, relative } from "@/lib/format";
 import { UsageLine } from "./usage-stats";
@@ -50,12 +50,14 @@ export function QuotaMatrix({
   geminiKeys,
   metaKeys,
   vercelKeys,
+  fireworksKeys,
   now,
 }: {
   readonly accounts: ReadonlyArray<Account>;
   readonly geminiKeys: ReadonlyArray<GeminiKey>;
   readonly metaKeys: ReadonlyArray<MetaKey>;
   readonly vercelKeys: ReadonlyArray<VercelKey>;
+  readonly fireworksKeys: ReadonlyArray<FireworksKey>;
   readonly now: number;
 }) {
   return (
@@ -141,6 +143,17 @@ export function QuotaMatrix({
                 <div className="text-xs text-muted">vercel · API key</div>
               </div>
               <p className="text-sm text-muted md:col-span-2">Pay per token: Vercel AI Gateway (vercel/*)</p>
+            </div>
+          </li>
+        ))}
+        {fireworksKeys.map((key) => (
+          <li key={key.id} className="px-4 py-3">
+            <div className={`grid gap-1 md:items-center md:gap-4 ${GRID}`}>
+              <div className="min-w-0">
+                <div className="break-all font-semibold">{key.hint}</div>
+                <div className="text-xs text-muted">fireworks · API key</div>
+              </div>
+              <p className="text-sm text-muted md:col-span-2">Pay per token: Fireworks AI (fireworks/*)</p>
             </div>
           </li>
         ))}

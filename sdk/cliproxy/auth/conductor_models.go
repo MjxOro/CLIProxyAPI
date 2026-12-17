@@ -428,7 +428,6 @@ func resolveDynamicClientUpstreamModelResult(auth *Auth, requestedModel string) 
 	if authID == "" || requestedModel == "" {
 		return OAuthModelAliasResult{}
 	}
-
 	reg := registry.GetGlobalRegistry()
 	if reg == nil {
 		return OAuthModelAliasResult{}
@@ -468,7 +467,62 @@ func resolveDynamicClientUpstreamModelResult(auth *Auth, requestedModel string) 
 			}
 		}
 	}
+	return OAuthModelAliasResult{}
+}
 
+func resolveDynamicCompatUpstreamModelResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
+	if !isConfiguredOpenAICompatAuth(auth) {
+		return OAuthModelAliasResult{}
+	}
+	requestedModel = strings.TrimSpace(requestedModel)
+	if requestedModel == "" {
+		return OAuthModelAliasResult{}
+	}
+	reg := registry.GetGlobalRegistry()
+	if reg == nil {
+		return OAuthModelAliasResult{}
+	}
+
+	parsed := thinking.ParseSuffix(requestedModel)
+	base := strings.TrimSpace(parsed.ModelName)
+	if base == "" {
+		base = requestedModel
+	}
+
+	prefix := strings.TrimSpace(auth.Prefix)
+	candidates := make([]string, 0, 2)
+	if prefix != "" && !strings.HasPrefix(strings.ToLower(base), strings.ToLower(prefix)+"/") {
+		candidates = append(candidates, prefix+"/"+base)
+	}
+	candidates = append(candidates, base)
+
+	providers := make([]string, 0, 2)
+	if pk := openAICompatProviderKey(auth); pk != "" {
+		providers = append(providers, pk)
+	}
+	if auth.Attributes != nil {
+		if cn := strings.ToLower(strings.TrimSpace(auth.Attributes["compat_name"])); cn != "" && (len(providers) == 0 || providers[0] != cn) {
+			providers = append(providers, cn)
+		}
+	}
+
+	for _, prov := range providers {
+		for _, candidate := range candidates {
+			info := reg.GetModelInfo(candidate, prov)
+			if info == nil {
+				continue
+			}
+			upstream := strings.TrimSpace(info.MetadataModelID)
+			if upstream == "" || strings.EqualFold(upstream, base) || strings.EqualFold(upstream, candidate) {
+				continue
+			}
+			return OAuthModelAliasResult{
+				UpstreamModel: preserveRequestedModelSuffix(requestedModel, upstream),
+				ForceMapping:  true,
+				OriginalAlias: base,
+			}
+		}
+	}
 	return OAuthModelAliasResult{}
 }
 
@@ -491,6 +545,9 @@ func resolveAPIKeyModelAliasWithResult(cfg *internalconfig.Config, auth *Auth, r
 		}
 	}
 	if dyn := resolveDynamicClientUpstreamModelResult(auth, requestedModel); dyn.UpstreamModel != "" {
+		return dyn
+	}
+	if dyn := resolveDynamicCompatUpstreamModelResult(auth, requestedModel); dyn.UpstreamModel != "" {
 		return dyn
 	}
 	return OAuthModelAliasResult{UpstreamModel: requestedModel}
@@ -820,11 +877,14 @@ func (m *Manager) applyAPIKeyModelAliasWithRouting(routing *apiKeyModelRoutingSn
 		upstreamModel = resolveUpstreamModelForOpenAICompatAPIKey(cfg, auth, requestedModel)
 	}
 
-	// Return explicit static remap if found; otherwise check dynamic client upstream aliases.
+	// Return explicit static remap if found; otherwise check dynamic client and compat catalog aliases.
 	if upstreamModel != "" && !strings.EqualFold(upstreamModel, requestedModel) {
 		return upstreamModel
 	}
 	if dyn := resolveDynamicClientUpstreamModelResult(auth, requestedModel); dyn.UpstreamModel != "" {
+		return dyn.UpstreamModel
+	}
+	if dyn := resolveDynamicCompatUpstreamModelResult(auth, requestedModel); dyn.UpstreamModel != "" {
 		return dyn.UpstreamModel
 	}
 	if upstreamModel != "" {

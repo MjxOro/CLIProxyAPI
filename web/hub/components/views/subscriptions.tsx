@@ -4,10 +4,11 @@ import { LogIn, RotateCcw, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import * as Result from "effect/Result";
 import { errorMessage, run } from "@/lib/api/client";
+import { addFireworksKey, removeFireworksKey } from "@/lib/api/fireworks";
 import { addGeminiKey, removeGeminiKey } from "@/lib/api/gemini";
 import { addMetaKey, removeMetaKey } from "@/lib/api/meta";
 import { addVercelKey, removeVercelKey } from "@/lib/api/vercel";
-import { resetCooldown, type Account, type GeminiKey, type MetaKey, type VercelKey } from "@/lib/api/hub";
+import { resetCooldown, type Account, type FireworksKey, type GeminiKey, type MetaKey, type VercelKey } from "@/lib/api/hub";
 import { useNow } from "@/lib/hooks/useResource";
 import { useHub, useHubData } from "@/lib/hub-context";
 import { accountTitle, healthOf, needsSignIn, PROVIDER_LOGIN, PROVIDERS } from "@/lib/domain";
@@ -118,6 +119,41 @@ function VercelRow({ entry, onError }: { readonly entry: VercelKey; readonly onE
   );
 }
 
+function FireworksRow({ entry, onError }: { readonly entry: FireworksKey; readonly onError: (message: string) => void }) {
+  const { hub } = useHub();
+  const [busy, setBusy] = useState(false);
+  const remove = async () => {
+    if (!window.confirm(`Remove Fireworks AI key ${entry.hint}? fireworks/* requests stop using it immediately.`)) return;
+    setBusy(true);
+    const result = await run(removeFireworksKey(entry.id));
+    setBusy(false);
+    if (Result.isSuccess(result)) {
+      onError("");
+      hub.refresh();
+    } else onError(`Remove failed: ${errorMessage(result.failure)}`);
+  };
+  return (
+    <Card>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="break-all font-semibold">{entry.hint}</div>
+          <div className="break-all text-xs text-muted">API key · {entry.base_url || "https://api.fireworks.ai/inference/v1"}</div>
+        </div>
+        <Pill tone="info">Pay per token</Pill>
+      </div>
+      <p className="mt-2 text-sm text-muted">
+        Fireworks AI models exposed under <code className="font-mono">fireworks/&lt;model&gt;</code> (auto-discovered from <code className="font-mono">/inference/v1/models</code>).
+      </p>
+      <div className="mt-3">
+        <Button variant="danger" busy={busy} onClick={() => void remove()}>
+          <Trash2 aria-hidden className="size-4" />
+          Remove
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
 function AccountCard({ account, now }: { readonly account: Account; readonly now: number }) {
   const { start } = useFlow();
   const { hub } = useHub();
@@ -197,12 +233,12 @@ export function SubscriptionsView() {
   const { hub: resource } = useHub();
   const { start } = useFlow();
   const now = useNow(15_000);
-  const [addingKind, setAddingKind] = useState<"gemini" | "meta" | "vercel" | null>(null);
+  const [addingKind, setAddingKind] = useState<"gemini" | "meta" | "vercel" | "fireworks" | null>(null);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const toggleAdding = (kind: "gemini" | "meta" | "vercel") => {
+  const toggleAdding = (kind: "gemini" | "meta" | "vercel" | "fireworks") => {
     setAddingKind((prev) => (prev === kind ? null : kind));
     setKey("");
     setError("");
@@ -217,7 +253,9 @@ export function SubscriptionsView() {
         ? addMetaKey(key.trim())
         : addingKind === "vercel"
           ? addVercelKey(key.trim())
-          : addGeminiKey(key.trim());
+          : addingKind === "fireworks"
+            ? addFireworksKey(key.trim())
+            : addGeminiKey(key.trim());
     const result = await run(effect);
     setBusy(false);
     if (Result.isSuccess(result)) {
@@ -226,7 +264,7 @@ export function SubscriptionsView() {
       setAddingKind(null);
       resource.refresh();
     } else {
-      const label = addingKind === "meta" ? "Meta" : addingKind === "vercel" ? "Vercel" : "Gemini";
+      const label = addingKind === "meta" ? "Meta" : addingKind === "vercel" ? "Vercel" : addingKind === "fireworks" ? "Fireworks" : "Gemini";
       setError(`Could not add the ${label} key: ${errorMessage(result.failure)}`);
     }
   };
@@ -260,9 +298,12 @@ export function SubscriptionsView() {
           <Button variant={addingKind === "vercel" ? "primary" : "secondary"} aria-expanded={addingKind === "vercel"} onClick={() => toggleAdding("vercel")}>
             Vercel AI Gateway key
           </Button>
+          <Button variant={addingKind === "fireworks" ? "primary" : "secondary"} aria-expanded={addingKind === "fireworks"} onClick={() => toggleAdding("fireworks")}>
+            Fireworks AI key
+          </Button>
         </div>
         <p className="mt-2 text-xs text-muted">
-          Google Antigravity signs your Google AI plan in through agy, which keeps the login; its Gemini models then appear for every API key. Gemini, Meta, and Vercel AI Gateway keys are billed per token instead.
+          Google Antigravity signs your Google AI plan in through agy, which keeps the login; its Gemini models then appear for every API key. Gemini, Meta, Vercel AI Gateway, and Fireworks AI keys are billed per token instead.
         </p>
         {addingKind === "gemini" ? (
           <form onSubmit={(e) => void add(e)} className="mt-4 border-t border-line pt-4">
@@ -309,6 +350,23 @@ export function SubscriptionsView() {
             </p>
             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
               <Input id="vercel-key" label="Vercel AI Gateway key" type="password" placeholder="Vercel AI Gateway API key (vck_...)" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={key} onChange={(e) => setKey(e.target.value)} />
+              <Button type="submit" variant="primary" busy={busy}>
+                Add
+              </Button>
+            </div>
+          </form>
+        ) : null}
+        {addingKind === "fireworks" ? (
+          <form onSubmit={(e) => void add(e)} className="mt-4 border-t border-line pt-4">
+            <p className="text-sm text-muted">
+              A Fireworks AI API key from{" "}
+              <a className="underline" href="https://app.fireworks.ai/settings/users/api-keys" target="_blank" rel="noopener noreferrer">
+                Fireworks AI
+              </a>
+              , billed per token. Auto-discovers models from <code className="font-mono">https://api.fireworks.ai/inference/v1</code> and exposes them under <code className="font-mono">fireworks/&lt;model&gt;</code> (for example <code className="font-mono">fireworks/deepseek-v4p1-flash-1214-ultrafast</code>, <code className="font-mono">fireworks/glm-5p3-fast</code>).
+            </p>
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+              <Input id="fireworks-key" label="Fireworks AI key" type="password" placeholder="Fireworks AI API key (fw_...)" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={key} onChange={(e) => setKey(e.target.value)} />
               <Button type="submit" variant="primary" busy={busy}>
                 Add
               </Button>
@@ -366,6 +424,18 @@ export function SubscriptionsView() {
           <div className="grid gap-3 xl:grid-cols-2">
             {hub.vercelKeys.map((entry) => (
               <VercelRow key={entry.id} entry={entry} onError={setError} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+      {hub.fireworksKeys.length > 0 ? (
+        <section>
+          <SectionTitle>
+            fireworks · {hub.fireworksKeys.length} {hub.fireworksKeys.length === 1 ? "key" : "keys"}
+          </SectionTitle>
+          <div className="grid gap-3 xl:grid-cols-2">
+            {hub.fireworksKeys.map((entry) => (
+              <FireworksRow key={entry.id} entry={entry} onError={setError} />
             ))}
           </div>
         </section>
