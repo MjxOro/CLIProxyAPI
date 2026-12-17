@@ -78,6 +78,13 @@ export const VercelKeySchema = Schema.Struct({
 });
 export type VercelKey = Schema.Schema.Type<typeof VercelKeySchema>;
 
+export const FireworksKeySchema = Schema.Struct({
+  id: Schema.String,
+  hint: Schema.String,
+  base_url: opt(Schema.String),
+});
+export type FireworksKey = Schema.Schema.Type<typeof FireworksKeySchema>;
+
 export const RejectedSchema = Schema.Struct({
   ip: Schema.String,
   attempts: opt(Schema.Number),
@@ -93,6 +100,7 @@ const HubSchema = Schema.Struct({
   gemini_keys: list(GeminiKeySchema),
   meta_keys: list(MetaKeySchema),
   vercel_keys: list(VercelKeySchema),
+  fireworks_keys: list(FireworksKeySchema),
   rejected: list(RejectedSchema),
 });
 
@@ -103,6 +111,7 @@ export interface Hub {
   readonly geminiKeys: ReadonlyArray<GeminiKey>;
   readonly metaKeys: ReadonlyArray<MetaKey>;
   readonly vercelKeys: ReadonlyArray<VercelKey>;
+  readonly fireworksKeys: ReadonlyArray<FireworksKey>;
   readonly rejected: ReadonlyArray<Rejected>;
 }
 
@@ -115,6 +124,7 @@ export const fetchHub = request("GET", "/observability/hub", HubSchema).pipe(
       geminiKeys: hub.gemini_keys ?? [],
       metaKeys: hub.meta_keys ?? [],
       vercelKeys: hub.vercel_keys ?? [],
+      fireworksKeys: hub.fireworks_keys ?? [],
       rejected: hub.rejected ?? [],
     }),
   ),

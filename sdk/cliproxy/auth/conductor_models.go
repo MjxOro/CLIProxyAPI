@@ -419,6 +419,62 @@ func (m *Manager) resolveAPIKeyModelAliasWithResult(auth *Auth, requestedModel s
 	return resolveAPIKeyModelAliasWithResult(m.loadAPIKeyModelRouting().config, auth, requestedModel)
 }
 
+func resolveDynamicCompatUpstreamModelResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
+	if !isConfiguredOpenAICompatAuth(auth) {
+		return OAuthModelAliasResult{}
+	}
+	requestedModel = strings.TrimSpace(requestedModel)
+	if requestedModel == "" {
+		return OAuthModelAliasResult{}
+	}
+	reg := registry.GetGlobalRegistry()
+	if reg == nil {
+		return OAuthModelAliasResult{}
+	}
+
+	parsed := thinking.ParseSuffix(requestedModel)
+	base := strings.TrimSpace(parsed.ModelName)
+	if base == "" {
+		base = requestedModel
+	}
+
+	prefix := strings.TrimSpace(auth.Prefix)
+	candidates := make([]string, 0, 2)
+	if prefix != "" && !strings.HasPrefix(strings.ToLower(base), strings.ToLower(prefix)+"/") {
+		candidates = append(candidates, prefix+"/"+base)
+	}
+	candidates = append(candidates, base)
+
+	providers := make([]string, 0, 2)
+	if pk := openAICompatProviderKey(auth); pk != "" {
+		providers = append(providers, pk)
+	}
+	if auth.Attributes != nil {
+		if cn := strings.ToLower(strings.TrimSpace(auth.Attributes["compat_name"])); cn != "" && (len(providers) == 0 || providers[0] != cn) {
+			providers = append(providers, cn)
+		}
+	}
+
+	for _, prov := range providers {
+		for _, candidate := range candidates {
+			info := reg.GetModelInfo(candidate, prov)
+			if info == nil {
+				continue
+			}
+			upstream := strings.TrimSpace(info.MetadataModelID)
+			if upstream == "" || strings.EqualFold(upstream, base) || strings.EqualFold(upstream, candidate) {
+				continue
+			}
+			return OAuthModelAliasResult{
+				UpstreamModel: preserveRequestedModelSuffix(requestedModel, upstream),
+				ForceMapping:  true,
+				OriginalAlias: base,
+			}
+		}
+	}
+	return OAuthModelAliasResult{}
+}
+
 func resolveAPIKeyModelAliasWithResult(cfg *internalconfig.Config, auth *Auth, requestedModel string) OAuthModelAliasResult {
 	if auth == nil {
 		return OAuthModelAliasResult{}
@@ -431,14 +487,16 @@ func resolveAPIKeyModelAliasWithResult(cfg *internalconfig.Config, auth *Auth, r
 		cfg = &internalconfig.Config{}
 	}
 	models := configuredModelAliasEntries(cfg, auth)
-	if len(models) == 0 {
-		return OAuthModelAliasResult{UpstreamModel: requestedModel}
+	if len(models) > 0 {
+		result := resolveModelAliasResultFromConfigModels(requestedModel, models)
+		if strings.TrimSpace(result.UpstreamModel) != "" && (result.ForceMapping || !strings.EqualFold(result.UpstreamModel, requestedModel)) {
+			return result
+		}
 	}
-	result := resolveModelAliasResultFromConfigModels(requestedModel, models)
-	if strings.TrimSpace(result.UpstreamModel) == "" {
-		return OAuthModelAliasResult{UpstreamModel: requestedModel}
+	if dyn := resolveDynamicCompatUpstreamModelResult(auth, requestedModel); dyn.UpstreamModel != "" {
+		return dyn
 	}
-	return result
+	return OAuthModelAliasResult{UpstreamModel: requestedModel}
 }
 
 func configuredModelAliasEntries(cfg *internalconfig.Config, auth *Auth) []modelAliasEntry {
@@ -762,7 +820,13 @@ func (m *Manager) applyAPIKeyModelAliasWithRouting(routing *apiKeyModelRoutingSn
 		upstreamModel = resolveUpstreamModelForOpenAICompatAPIKey(cfg, auth, requestedModel)
 	}
 
-	// Return upstream model if found, otherwise return requested model.
+	// Return explicit static remap if found; otherwise check dynamic compat catalog metadata aliases.
+	if upstreamModel != "" && !strings.EqualFold(upstreamModel, requestedModel) {
+		return upstreamModel
+	}
+	if dyn := resolveDynamicCompatUpstreamModelResult(auth, requestedModel); dyn.UpstreamModel != "" {
+		return dyn.UpstreamModel
+	}
 	if upstreamModel != "" {
 		return upstreamModel
 	}
