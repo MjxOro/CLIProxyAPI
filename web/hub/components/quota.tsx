@@ -1,6 +1,6 @@
 "use client";
 
-import type { Account, FireworksKey, GeminiKey, MetaKey, QuotaWindow, VercelKey } from "@/lib/api/hub";
+import type { Account, CompatProvider, FireworksKey, GeminiKey, MetaKey, QuotaWindow, VercelKey } from "@/lib/api/hub";
 import { accountTitle, healthOf, splitWindows, toneOfUsage, windowLabel } from "@/lib/domain";
 import { isSet, local, relative } from "@/lib/format";
 import { UsageLine } from "./usage-stats";
@@ -51,6 +51,7 @@ export function QuotaMatrix({
   metaKeys,
   vercelKeys,
   fireworksKeys,
+  compatProviders = [],
   now,
 }: {
   readonly accounts: ReadonlyArray<Account>;
@@ -58,6 +59,7 @@ export function QuotaMatrix({
   readonly metaKeys: ReadonlyArray<MetaKey>;
   readonly vercelKeys: ReadonlyArray<VercelKey>;
   readonly fireworksKeys: ReadonlyArray<FireworksKey>;
+  readonly compatProviders?: ReadonlyArray<CompatProvider>;
   readonly now: number;
 }) {
   return (
@@ -122,6 +124,9 @@ export function QuotaMatrix({
               </div>
               <p className="text-sm text-muted md:col-span-2">Pay per token: no limits</p>
             </div>
+            <div className="mt-2 text-xs text-muted">
+              <UsageLine usage={key.token_usage} now={now} />
+            </div>
           </li>
         ))}
         {metaKeys.map((key) => (
@@ -132,6 +137,9 @@ export function QuotaMatrix({
                 <div className="text-xs text-muted">meta · API key</div>
               </div>
               <p className="text-sm text-muted md:col-span-2">Pay per token: Meta Muse models</p>
+            </div>
+            <div className="mt-2 text-xs text-muted">
+              <UsageLine usage={key.token_usage} now={now} />
             </div>
           </li>
         ))}
@@ -144,6 +152,9 @@ export function QuotaMatrix({
               </div>
               <p className="text-sm text-muted md:col-span-2">Pay per token: Vercel AI Gateway (vercel/*)</p>
             </div>
+            <div className="mt-2 text-xs text-muted">
+              <UsageLine usage={key.token_usage} now={now} />
+            </div>
           </li>
         ))}
         {fireworksKeys.map((key) => (
@@ -154,6 +165,25 @@ export function QuotaMatrix({
                 <div className="text-xs text-muted">fireworks · API key</div>
               </div>
               <p className="text-sm text-muted md:col-span-2">Pay per token: Fireworks AI (fireworks/*)</p>
+            </div>
+            <div className="mt-2 text-xs text-muted">
+              <UsageLine usage={key.token_usage} now={now} />
+            </div>
+          </li>
+        ))}
+        {compatProviders.map((provider) => (
+          <li key={provider.id} className="px-4 py-3">
+            <div className={`grid gap-1 md:items-center md:gap-4 ${GRID}`}>
+              <div className="min-w-0">
+                <div className="break-words font-semibold">{provider.name}</div>
+                <div className="text-xs text-muted">
+                  openai-compatible · {provider.keys ?? 0} {(provider.keys ?? 0) === 1 ? "key" : "keys"}
+                </div>
+              </div>
+              <p className="text-sm text-muted md:col-span-2">Pay per token: {provider.base_url || "OpenAI-compatible provider"}</p>
+            </div>
+            <div className="mt-2 text-xs text-muted">
+              <UsageLine usage={provider.token_usage} now={now} />
             </div>
           </li>
         ))}

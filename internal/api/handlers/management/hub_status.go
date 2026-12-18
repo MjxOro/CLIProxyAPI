@@ -9,9 +9,21 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/hubstats"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
+
+// hubCompatProvider summarizes a configured non-built-in OpenAI-compatible provider
+// and its aggregated token usage across active and historical credentials.
+type hubCompatProvider struct {
+	ID         string              `json:"id"`
+	Name       string              `json:"name"`
+	BaseURL    string              `json:"base_url,omitempty"`
+	Keys       int                 `json:"keys"`
+	AuthIDs    []string            `json:"auth_ids,omitempty"`
+	TokenUsage hubstats.TokenUsage `json:"token_usage"`
+}
 
 // hubExpiringSoon is how far ahead a credential that cannot refresh itself is flagged.
 const hubExpiringSoon = 7 * 24 * time.Hour
@@ -42,8 +54,9 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	savedQuotas := hubstats.Default().Quotas()
 	quota := authFileQuotaContext{v8: true}
 
+	auths := h.authManager.List()
 	accounts := make([]gin.H, 0)
-	for _, auth := range h.authManager.List() {
+	for _, auth := range auths {
 		if !isAuthFileListable(auth) {
 			continue
 		}
@@ -93,17 +106,46 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	metaKeys := hubMetaKeys(h.cfg.MetaKey)
 	vercelKeys := hubVercelKeys(h.cfg.OpenAICompatibility)
 	fireworksKeys := hubFireworksKeys(h.cfg.OpenAICompatibility)
+	compatProviders := hubCompatProviders(h.cfg.OpenAICompatibility, auths, activity.Accounts)
 	h.mu.Unlock()
 
+	attachHubKeyUsage(geminiKeys, func(k *hubGeminiKey) string { return k.ID }, func(k *hubGeminiKey, authID string, usage hubstats.TokenUsage) {
+		k.AuthID = authID
+		k.TokenUsage = usage
+	}, auths, func(auth *coreauth.Auth) bool {
+		return auth.Provider == "gemini"
+	}, activity.Accounts, "gemini:apikey:")
+	attachHubKeyUsage(metaKeys, func(k *hubMetaKey) string { return k.ID }, func(k *hubMetaKey, authID string, usage hubstats.TokenUsage) {
+		k.AuthID = authID
+		k.TokenUsage = usage
+	}, auths, func(auth *coreauth.Auth) bool {
+		return auth.Provider == "meta"
+	}, activity.Accounts, "meta:apikey:")
+	attachHubKeyUsage(vercelKeys, func(k *hubVercelKey) string { return k.ID }, func(k *hubVercelKey, authID string, usage hubstats.TokenUsage) {
+		k.AuthID = authID
+		k.TokenUsage = usage
+	}, auths, func(auth *coreauth.Auth) bool {
+		return strings.EqualFold(strings.TrimSpace(auth.Attributes["compat_name"]), hubVercelCompatName)
+	}, activity.Accounts, "openai-compatibility:vercel:")
+	attachHubKeyUsage(fireworksKeys, func(k *hubFireworksKey) string { return k.ID }, func(k *hubFireworksKey, authID string, usage hubstats.TokenUsage) {
+		k.AuthID = authID
+		k.TokenUsage = usage
+	}, auths, func(auth *coreauth.Auth) bool {
+		return strings.EqualFold(strings.TrimSpace(auth.Attributes["compat_name"]), hubFireworksCompatName)
+	}, activity.Accounts, "openai-compatibility:fireworks:")
+	totals := hubTotalUsage(activity.Accounts)
+
 	c.JSON(http.StatusOK, gin.H{
-		"generated_at":   now,
-		"accounts":       accounts,
-		"machines":       machines,
-		"gemini_keys":    geminiKeys,
-		"meta_keys":      metaKeys,
-		"vercel_keys":    vercelKeys,
-		"fireworks_keys": fireworksKeys,
-		"rejected":       activity.Rejected,
+		"generated_at":     now,
+		"accounts":         accounts,
+		"machines":         machines,
+		"gemini_keys":      geminiKeys,
+		"meta_keys":        metaKeys,
+		"vercel_keys":      vercelKeys,
+		"fireworks_keys":   fireworksKeys,
+		"compat_providers": compatProviders,
+		"totals":           totals,
+		"rejected":         activity.Rejected,
 	})
 }
 
@@ -201,4 +243,165 @@ func (h *Handler) hubAgyAccount(ctx context.Context, usage hubstats.TokenUsage) 
 		entry["quota_error"] = agyQuota.Error
 	}
 	return entry
+}
+
+// mergeTokenUsage sums counters across two TokenUsage snapshots and retains the latest
+// non-zero LastRequestAt timestamp.
+func mergeTokenUsage(a, b hubstats.TokenUsage) hubstats.TokenUsage {
+	out := hubstats.TokenUsage{
+		Requests:         a.Requests + b.Requests,
+		Failures:         a.Failures + b.Failures,
+		InputTokens:      a.InputTokens + b.InputTokens,
+		OutputTokens:     a.OutputTokens + b.OutputTokens,
+		CacheReadTokens:  a.CacheReadTokens + b.CacheReadTokens,
+		CacheWriteTokens: a.CacheWriteTokens + b.CacheWriteTokens,
+		LastRequestAt:    a.LastRequestAt,
+	}
+	if !b.LastRequestAt.IsZero() && (out.LastRequestAt.IsZero() || b.LastRequestAt.After(out.LastRequestAt)) {
+		out.LastRequestAt = b.LastRequestAt
+	}
+	return out
+}
+
+// attachHubKeyUsage matches configured API keys to runtime auth records and attaches
+// their AuthID and TokenUsage. When a single key is configured, any unclaimed account
+// usage matching legacyPrefix is also folded in so rotated-key history is preserved.
+func attachHubKeyUsage[K any](
+	keys []K,
+	keyID func(*K) string,
+	setUsage func(*K, string, hubstats.TokenUsage),
+	auths []*coreauth.Auth,
+	matchAuth func(*coreauth.Auth) bool,
+	accounts map[string]hubstats.TokenUsage,
+	legacyPrefix string,
+) {
+	if len(keys) == 0 {
+		return
+	}
+	authIDsByKeyID := make(map[string][]string)
+	for _, auth := range auths {
+		if auth == nil || !matchAuth(auth) {
+			continue
+		}
+		apiKey := strings.TrimSpace(auth.Attributes["api_key"])
+		if apiKey == "" {
+			continue
+		}
+		kID := hubstats.KeyID(apiKey)
+		authIDsByKeyID[kID] = append(authIDsByKeyID[kID], auth.ID)
+	}
+
+	claimed := make(map[string]struct{})
+	for i := range keys {
+		kID := keyID(&keys[i])
+		var primaryAuthID string
+		var usage hubstats.TokenUsage
+		for _, authID := range authIDsByKeyID[kID] {
+			if primaryAuthID == "" {
+				primaryAuthID = authID
+			}
+			if _, seen := claimed[authID]; seen {
+				continue
+			}
+			claimed[authID] = struct{}{}
+			usage = mergeTokenUsage(usage, accounts[authID])
+		}
+		if len(keys) == 1 && legacyPrefix != "" {
+			prefix := strings.ToLower(legacyPrefix)
+			for accountID, accountUsage := range accounts {
+				if _, seen := claimed[accountID]; seen {
+					continue
+				}
+				if strings.HasPrefix(strings.ToLower(accountID), prefix) {
+					claimed[accountID] = struct{}{}
+					usage = mergeTokenUsage(usage, accountUsage)
+				}
+			}
+		}
+		setUsage(&keys[i], primaryAuthID, usage)
+	}
+}
+
+// hubCompatProviders aggregates non-built-in OpenAI-compatible providers (excluding
+// vercel and fireworks) together with their matching auth IDs and token usage.
+func hubCompatProviders(entries []config.OpenAICompatibility, auths []*coreauth.Auth, accounts map[string]hubstats.TokenUsage) []hubCompatProvider {
+	grouped := make(map[string]*hubCompatProvider)
+	for _, compat := range entries {
+		if compat.Disabled {
+			continue
+		}
+		name := strings.TrimSpace(compat.Name)
+		lowerName := strings.ToLower(name)
+		if lowerName == "" || lowerName == hubVercelCompatName || lowerName == hubFireworksCompatName {
+			continue
+		}
+		keyCount := 0
+		for _, entry := range compat.APIKeyEntries {
+			if strings.TrimSpace(entry.APIKey) != "" {
+				keyCount++
+			}
+		}
+		baseURL := strings.TrimSpace(compat.BaseURL)
+		group, exists := grouped[lowerName]
+		if !exists {
+			grouped[lowerName] = &hubCompatProvider{
+				ID:      "compat:" + lowerName,
+				Name:    name,
+				BaseURL: baseURL,
+				Keys:    keyCount,
+			}
+			continue
+		}
+		group.Keys += keyCount
+		if group.BaseURL == "" {
+			group.BaseURL = baseURL
+		}
+	}
+	if len(grouped) == 0 {
+		return make([]hubCompatProvider, 0)
+	}
+
+	providers := make([]hubCompatProvider, 0, len(grouped))
+	for lowerName, group := range grouped {
+		seenAuthIDs := make(map[string]struct{})
+		for _, auth := range auths {
+			if auth == nil || auth.ID == "" {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(auth.Attributes["compat_name"]), lowerName) {
+				seenAuthIDs[auth.ID] = struct{}{}
+			}
+		}
+		prefix := "openai-compatibility:" + lowerName + ":"
+		for accountID := range accounts {
+			if strings.HasPrefix(strings.ToLower(accountID), prefix) {
+				seenAuthIDs[accountID] = struct{}{}
+			}
+		}
+		if len(seenAuthIDs) > 0 {
+			authIDs := make([]string, 0, len(seenAuthIDs))
+			for authID := range seenAuthIDs {
+				authIDs = append(authIDs, authID)
+			}
+			sort.Strings(authIDs)
+			group.AuthIDs = authIDs
+			for _, authID := range authIDs {
+				group.TokenUsage = mergeTokenUsage(group.TokenUsage, accounts[authID])
+			}
+		}
+		providers = append(providers, *group)
+	}
+	sort.Slice(providers, func(i, j int) bool {
+		return strings.ToLower(providers[i].Name) < strings.ToLower(providers[j].Name)
+	})
+	return providers
+}
+
+// hubTotalUsage merges every recorded account's TokenUsage into one hub-wide total.
+func hubTotalUsage(accounts map[string]hubstats.TokenUsage) hubstats.TokenUsage {
+	var total hubstats.TokenUsage
+	for _, usage := range accounts {
+		total = mergeTokenUsage(total, usage)
+	}
+	return total
 }

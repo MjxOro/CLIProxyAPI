@@ -5,6 +5,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { errorMessage } from "@/lib/api/client";
 import { isNotFound } from "@/lib/api/errors";
 import { fetchHistory, RANGES, type History, type Point, type Range, type Series } from "@/lib/api/history";
+import type { CompatProvider } from "@/lib/api/hub";
 import { accountTitle } from "@/lib/domain";
 import { compact } from "@/lib/format";
 import { useResource } from "@/lib/hooks/useResource";
@@ -255,6 +256,43 @@ function Tables({ history, range, named, kind }: { readonly history: History; re
   );
 }
 
+function compatProviderDisplayName(provider: CompatProvider): string {
+  if (provider.id.toLowerCase() === "opengateway" || provider.name.toLowerCase() === "opengateway") return "OpenGateway";
+  return provider.name;
+}
+
+function formatCompatSeriesName(id: string, multipleOpenGateway = false): string {
+  if (id.startsWith("openai-compatibility:agy:")) return "Google (agy)";
+  if (id.startsWith("openai-compatibility:")) {
+    const rest = id.slice("openai-compatibility:".length);
+    const colon = rest.indexOf(":");
+    if (colon > 0) {
+      const name = rest.slice(0, colon);
+      const short = rest.slice(colon + 1, colon + 7);
+      const suffix = short ? ` (${short})` : "";
+      switch (name.toLowerCase()) {
+        case "fireworks":
+          return `Fireworks AI${suffix}`;
+        case "opengateway":
+          return multipleOpenGateway && short ? `OpenGateway (${short})` : "OpenGateway";
+        case "vercel":
+          return `Vercel AI Gateway${suffix}`;
+        default:
+          return `${name}${suffix}`;
+      }
+    }
+  }
+  if (id.startsWith("meta:apikey:")) {
+    const short = id.slice("meta:apikey:".length, "meta:apikey:".length + 6);
+    return short ? `Meta API key (${short})` : "Meta API key";
+  }
+  if (id.startsWith("gemini:apikey:")) {
+    const short = id.slice("gemini:apikey:".length, "gemini:apikey:".length + 6);
+    return short ? `Gemini API key (${short})` : "Gemini API key";
+  }
+  return id;
+}
+
 export function UsageView() {
   const hub = useHubData();
   const [range, setRange] = useState<Range>("7d");
@@ -267,11 +305,38 @@ export function UsageView() {
     const data = history.data;
     if (!data) return [];
     const names = new Map<string, string>();
-    if (group === "accounts") for (const a of hub.accounts) names.set(a.id, accountTitle(a));
-    else for (const m of hub.machines) names.set(m.id, m.key);
-    // Unknown ids (removed accounts or keys) show as the raw id.
-    return data[group].map((series, i) => ({ key: `s${i}`, name: names.get(series.id) ?? (series.id.startsWith("openai-compatibility:agy:") ? "Google (agy)" : series.id), color: colorOf(i), series }));
-  }, [history.data, group, hub.accounts, hub.machines]);
+    if (group === "accounts") {
+      for (const a of hub.accounts) names.set(a.id, accountTitle(a));
+      for (const k of hub.fireworksKeys) if (k.auth_id) names.set(k.auth_id, `Fireworks AI (${k.hint})`);
+      for (const k of hub.vercelKeys) if (k.auth_id) names.set(k.auth_id, `Vercel (${k.hint})`);
+      for (const k of hub.metaKeys) if (k.auth_id) names.set(k.auth_id, `Meta (${k.hint})`);
+      for (const k of hub.geminiKeys) if (k.auth_id) names.set(k.auth_id, `Gemini (${k.hint})`);
+      for (const p of hub.compatProviders) {
+        const label = compatProviderDisplayName(p);
+        for (const aid of p.auth_ids ?? []) names.set(aid, label);
+      }
+    } else {
+      for (const m of hub.machines) names.set(m.id, m.key);
+    }
+    const openGatewaySeriesCount = data[group].filter((s) => s.id.startsWith("openai-compatibility:opengateway:")).length;
+    // Unknown ids (removed accounts or keys) fall back to friendly formatting or the raw id.
+    return data[group].map((series, i) => ({
+      key: `s${i}`,
+      name: names.get(series.id) ?? (group === "accounts" ? formatCompatSeriesName(series.id, openGatewaySeriesCount > 1) : series.id),
+      color: colorOf(i),
+      series,
+    }));
+  }, [
+    history.data,
+    group,
+    hub.accounts,
+    hub.machines,
+    hub.fireworksKeys,
+    hub.vercelKeys,
+    hub.metaKeys,
+    hub.geminiKeys,
+    hub.compatProviders,
+  ]);
 
   const data = history.data;
   const hasActivity = named.some((n) => n.series.points.some((p) => p.requests > 0 || p.input + p.output + p.cacheRead + p.cacheWrite > 0));

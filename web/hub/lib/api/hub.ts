@@ -61,6 +61,8 @@ export const GeminiKeySchema = Schema.Struct({
   id: Schema.String,
   hint: Schema.String,
   base_url: opt(Schema.String),
+  auth_id: opt(Schema.String),
+  token_usage: opt(UsageSchema),
 });
 export type GeminiKey = Schema.Schema.Type<typeof GeminiKeySchema>;
 
@@ -68,6 +70,8 @@ export const MetaKeySchema = Schema.Struct({
   id: Schema.String,
   hint: Schema.String,
   base_url: opt(Schema.String),
+  auth_id: opt(Schema.String),
+  token_usage: opt(UsageSchema),
 });
 export type MetaKey = Schema.Schema.Type<typeof MetaKeySchema>;
 
@@ -75,6 +79,8 @@ export const VercelKeySchema = Schema.Struct({
   id: Schema.String,
   hint: Schema.String,
   base_url: opt(Schema.String),
+  auth_id: opt(Schema.String),
+  token_usage: opt(UsageSchema),
 });
 export type VercelKey = Schema.Schema.Type<typeof VercelKeySchema>;
 
@@ -82,8 +88,20 @@ export const FireworksKeySchema = Schema.Struct({
   id: Schema.String,
   hint: Schema.String,
   base_url: opt(Schema.String),
+  auth_id: opt(Schema.String),
+  token_usage: opt(UsageSchema),
 });
 export type FireworksKey = Schema.Schema.Type<typeof FireworksKeySchema>;
+
+export const CompatProviderSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  base_url: opt(Schema.String),
+  keys: opt(Schema.Number),
+  auth_ids: list(Schema.String),
+  token_usage: opt(UsageSchema),
+});
+export type CompatProvider = Schema.Schema.Type<typeof CompatProviderSchema>;
 
 export const RejectedSchema = Schema.Struct({
   ip: Schema.String,
@@ -101,6 +119,8 @@ const HubSchema = Schema.Struct({
   meta_keys: list(MetaKeySchema),
   vercel_keys: list(VercelKeySchema),
   fireworks_keys: list(FireworksKeySchema),
+  compat_providers: list(CompatProviderSchema),
+  totals: opt(UsageSchema),
   rejected: list(RejectedSchema),
 });
 
@@ -112,6 +132,8 @@ export interface Hub {
   readonly metaKeys: ReadonlyArray<MetaKey>;
   readonly vercelKeys: ReadonlyArray<VercelKey>;
   readonly fireworksKeys: ReadonlyArray<FireworksKey>;
+  readonly compatProviders: ReadonlyArray<CompatProvider>;
+  readonly totals: Usage | undefined;
   readonly rejected: ReadonlyArray<Rejected>;
 }
 
@@ -125,6 +147,8 @@ export const fetchHub = request("GET", "/observability/hub", HubSchema).pipe(
       metaKeys: hub.meta_keys ?? [],
       vercelKeys: hub.vercel_keys ?? [],
       fireworksKeys: hub.fireworks_keys ?? [],
+      compatProviders: hub.compat_providers ?? [],
+      totals: hub.totals ?? undefined,
       rejected: hub.rejected ?? [],
     }),
   ),

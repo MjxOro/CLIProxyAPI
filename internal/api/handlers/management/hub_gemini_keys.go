@@ -11,9 +11,11 @@ import (
 
 // hubGeminiKey is how the dashboard sees a Gemini API key: never the key itself.
 type hubGeminiKey struct {
-	ID      string `json:"id"`
-	Hint    string `json:"hint"`
-	BaseURL string `json:"base_url,omitempty"`
+	ID         string              `json:"id"`
+	Hint       string              `json:"hint"`
+	BaseURL    string              `json:"base_url,omitempty"`
+	AuthID     string              `json:"auth_id,omitempty"`
+	TokenUsage hubstats.TokenUsage `json:"token_usage"`
 }
 
 // AddHubGeminiKey adds a Gemini API key (Google AI Studio or a Vertex express key) to

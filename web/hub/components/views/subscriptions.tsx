@@ -8,7 +8,7 @@ import { addFireworksKey, removeFireworksKey } from "@/lib/api/fireworks";
 import { addGeminiKey, removeGeminiKey } from "@/lib/api/gemini";
 import { addMetaKey, removeMetaKey } from "@/lib/api/meta";
 import { addVercelKey, removeVercelKey } from "@/lib/api/vercel";
-import { resetCooldown, type Account, type FireworksKey, type GeminiKey, type MetaKey, type VercelKey } from "@/lib/api/hub";
+import { resetCooldown, type Account, type CompatProvider, type FireworksKey, type GeminiKey, type MetaKey, type VercelKey } from "@/lib/api/hub";
 import { useNow } from "@/lib/hooks/useResource";
 import { useHub, useHubData } from "@/lib/hub-context";
 import { accountTitle, healthOf, needsSignIn, PROVIDER_LOGIN, PROVIDERS } from "@/lib/domain";
@@ -42,6 +42,9 @@ function GeminiRow({ entry, onError }: { readonly entry: GeminiKey; readonly onE
       </div>
       <p className="mt-2 text-sm text-muted">No limits: billed per token.</p>
       <div className="mt-3">
+        <UsageStats usage={entry.token_usage} />
+      </div>
+      <div className="mt-3">
         <Button variant="danger" busy={busy} onClick={() => void remove()}>
           <Trash2 aria-hidden className="size-4" />
           Remove
@@ -74,6 +77,9 @@ function MetaRow({ entry, onError }: { readonly entry: MetaKey; readonly onError
         <Pill tone="info">Pay per token</Pill>
       </div>
       <p className="mt-2 text-sm text-muted">Meta Muse models (muse-spark-1.3, muse-wonder-1.0, muse-ember-1.0).</p>
+      <div className="mt-3">
+        <UsageStats usage={entry.token_usage} />
+      </div>
       <div className="mt-3">
         <Button variant="danger" busy={busy} onClick={() => void remove()}>
           <Trash2 aria-hidden className="size-4" />
@@ -110,6 +116,9 @@ function VercelRow({ entry, onError }: { readonly entry: VercelKey; readonly onE
         Vercel AI Gateway models exposed under <code className="font-mono">vercel/&lt;provider&gt;/&lt;model&gt;</code> (auto-discovered from <code className="font-mono">/v1/models</code>).
       </p>
       <div className="mt-3">
+        <UsageStats usage={entry.token_usage} />
+      </div>
+      <div className="mt-3">
         <Button variant="danger" busy={busy} onClick={() => void remove()}>
           <Trash2 aria-hidden className="size-4" />
           Remove
@@ -145,10 +154,33 @@ function FireworksRow({ entry, onError }: { readonly entry: FireworksKey; readon
         Fireworks AI models exposed under <code className="font-mono">fireworks/&lt;model&gt;</code> (auto-discovered from <code className="font-mono">/inference/v1/models</code>).
       </p>
       <div className="mt-3">
+        <UsageStats usage={entry.token_usage} />
+      </div>
+      <div className="mt-3">
         <Button variant="danger" busy={busy} onClick={() => void remove()}>
           <Trash2 aria-hidden className="size-4" />
           Remove
         </Button>
+      </div>
+    </Card>
+  );
+}
+
+function CompatProviderRow({ entry }: { readonly entry: CompatProvider }) {
+  const keys = entry.keys ?? 0;
+  return (
+    <Card>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="break-words font-semibold">{entry.name}</div>
+          <div className="break-all text-xs text-muted">
+            {keys} {keys === 1 ? "key" : "keys"} · {entry.base_url || "OpenAI-compatible provider"}
+          </div>
+        </div>
+        <Pill tone="info">Pay per token</Pill>
+      </div>
+      <div className="mt-3">
+        <UsageStats usage={entry.token_usage} />
       </div>
     </Card>
   );
@@ -436,6 +468,18 @@ export function SubscriptionsView() {
           <div className="grid gap-3 xl:grid-cols-2">
             {hub.fireworksKeys.map((entry) => (
               <FireworksRow key={entry.id} entry={entry} onError={setError} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+      {hub.compatProviders.length > 0 ? (
+        <section>
+          <SectionTitle>
+            openai-compatible · {hub.compatProviders.length} {hub.compatProviders.length === 1 ? "provider" : "providers"}
+          </SectionTitle>
+          <div className="grid gap-3 xl:grid-cols-2">
+            {hub.compatProviders.map((entry) => (
+              <CompatProviderRow key={entry.id} entry={entry} />
             ))}
           </div>
         </section>

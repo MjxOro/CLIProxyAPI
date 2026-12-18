@@ -11,9 +11,11 @@ import (
 
 // hubMetaKey is how the dashboard sees a Meta Model API key: never the key itself.
 type hubMetaKey struct {
-	ID      string `json:"id"`
-	Hint    string `json:"hint"`
-	BaseURL string `json:"base_url,omitempty"`
+	ID         string              `json:"id"`
+	Hint       string              `json:"hint"`
+	BaseURL    string              `json:"base_url,omitempty"`
+	AuthID     string              `json:"auth_id,omitempty"`
+	TokenUsage hubstats.TokenUsage `json:"token_usage"`
 }
 
 // AddHubMetaKey adds a Meta Model API key (for Meta Muse models) to api-keys.meta.

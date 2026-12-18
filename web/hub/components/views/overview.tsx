@@ -1,6 +1,7 @@
 "use client";
 
 import { TriangleAlert } from "lucide-react";
+import type { Usage } from "@/lib/api/hub";
 import { useNow } from "@/lib/hooks/useResource";
 import { useHubData } from "@/lib/hub-context";
 import { accountTitle, needsSignIn, PROVIDER_LOGIN } from "@/lib/domain";
@@ -31,16 +32,39 @@ export function OverviewView() {
   let output = 0;
   let read = 0;
   let write = 0;
-  for (const a of hub.accounts) {
-    const u = a.token_usage;
-    requests += u?.requests ?? 0;
-    failures += u?.failures ?? 0;
-    input += u?.input_tokens ?? 0;
-    output += u?.output_tokens ?? 0;
-    read += u?.cache_read_tokens ?? 0;
-    write += u?.cache_write_tokens ?? 0;
+  if (hub.totals) {
+    requests = hub.totals.requests ?? 0;
+    failures = hub.totals.failures ?? 0;
+    input = hub.totals.input_tokens ?? 0;
+    output = hub.totals.output_tokens ?? 0;
+    read = hub.totals.cache_read_tokens ?? 0;
+    write = hub.totals.cache_write_tokens ?? 0;
+  } else {
+    const usages: ReadonlyArray<Usage | null | undefined> = [
+      ...hub.accounts.map((a) => a.token_usage),
+      ...hub.geminiKeys.map((k) => k.token_usage),
+      ...hub.metaKeys.map((k) => k.token_usage),
+      ...hub.vercelKeys.map((k) => k.token_usage),
+      ...hub.fireworksKeys.map((k) => k.token_usage),
+      ...hub.compatProviders.map((p) => p.token_usage),
+    ];
+    for (const u of usages) {
+      requests += u?.requests ?? 0;
+      failures += u?.failures ?? 0;
+      input += u?.input_tokens ?? 0;
+      output += u?.output_tokens ?? 0;
+      read += u?.cache_read_tokens ?? 0;
+      write += u?.cache_write_tokens ?? 0;
+    }
   }
   const healthy = hub.accounts.filter((a) => a.health === "ok").length;
+  const subscriptionCount =
+    hub.accounts.length +
+    hub.geminiKeys.length +
+    hub.metaKeys.length +
+    hub.vercelKeys.length +
+    hub.fireworksKeys.length +
+    hub.compatProviders.length;
 
   return (
     <>
@@ -76,7 +100,7 @@ export function OverviewView() {
       ) : null}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Tile label="Subscriptions" value={String(hub.accounts.length + hub.geminiKeys.length + hub.metaKeys.length + hub.vercelKeys.length + hub.fireworksKeys.length)} sub={`${healthy} healthy`} />
+        <Tile label="Subscriptions" value={String(subscriptionCount)} sub={`${healthy} healthy`} />
         <Tile label="Requests" value={compact(requests)} sub={failures ? `${compact(failures)} failed` : "no failures"} />
         <Tile label="Input / output tokens" value={`${compact(input)} / ${compact(output)}`} />
         <Tile label="Cache read / write" value={`${compact(read)} / ${compact(write)}`} sub={`${percent(read, read + write + input)} hit`} />
@@ -84,10 +108,18 @@ export function OverviewView() {
       <p className="mt-1 text-xs text-muted">Totals since tracking started. API keys: {hub.machines.length}.</p>
 
       <SectionTitle>Quota</SectionTitle>
-      {hub.accounts.length + hub.geminiKeys.length + hub.metaKeys.length + hub.vercelKeys.length + hub.fireworksKeys.length === 0 ? (
+      {subscriptionCount === 0 ? (
         <Empty title="No subscriptions yet">Add one under Subscriptions.</Empty>
       ) : (
-        <QuotaMatrix accounts={hub.accounts} geminiKeys={hub.geminiKeys} metaKeys={hub.metaKeys} vercelKeys={hub.vercelKeys} fireworksKeys={hub.fireworksKeys} now={now} />
+        <QuotaMatrix
+          accounts={hub.accounts}
+          geminiKeys={hub.geminiKeys}
+          metaKeys={hub.metaKeys}
+          vercelKeys={hub.vercelKeys}
+          fireworksKeys={hub.fireworksKeys}
+          compatProviders={hub.compatProviders}
+          now={now}
+        />
       )}
     </>
   );
