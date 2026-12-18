@@ -23,7 +23,7 @@ jobs:
           cache: true
       - name: Format check
         run: |
-          unformatted=$(gofmt -l cmd/agent-login internal/agentlogin internal/hubstats internal/runtime/executor/agy_session_executor*.go sdk/cliproxy/service_agy_host*.go internal/api/server_agy*.go)
+          unformatted=$(gofmt -l cmd/agent-login internal/agentlogin internal/hubstats internal/runtime/executor/agy_session_executor*.go sdk/cliproxy/service_agy_host*.go internal/api/server_agy*.go internal/api/handlers/management/hub*.go sdk/cliproxy/service_fireworks*.go sdk/cliproxy/service_opengateway*.go sdk/cliproxy/auth/fireworks_alias_test.go)
           if [ -n "$unformatted" ]; then
             echo "Unformatted files:"
             echo "$unformatted"
@@ -35,8 +35,10 @@ jobs:
         run: |
           go test -count=1 ./cmd/agent-login/... ./internal/agentlogin/... ./internal/hubstats/... ./sdk/cliproxy/usage/...
           go test -count=1 -run 'TestAgySessionExecutor' ./internal/runtime/executor
-          go test -count=1 -run 'TestSyncAgyHostOnce' ./sdk/cliproxy
-          go test -count=1 -run 'TestServerAgy|TestHealthz' ./internal/api
+          go test -count=1 ./sdk/cliproxy -run 'TestSyncAgyHostOnce|TestBuildOpenAICompatibility|TestOpenGateway|TestFireworks'
+          go test -count=1 ./sdk/cliproxy/auth -run 'TestResolveDynamic|TestResolveAPIKey|TestApplyAPIKey'
+          go test -count=1 ./internal/api -run 'TestServerAgy|TestHealthz'
+          go test -count=1 ./internal/api/handlers/management -run 'TestHub'
       - name: Build server & agent-login binaries
         run: |
           go build -o test-server ./cmd/server

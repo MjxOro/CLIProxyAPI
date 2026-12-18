@@ -47,7 +47,7 @@ if [[ -z $branch && -f "$here/.env" ]]; then
 	branch="$(grep -E '^HUB_DEPLOY_BRANCH=' "$here/.env" | tail -n1 | cut -d= -f2- | tr -d "\"'" || true)"
 fi
 if [[ -z $branch ]]; then
-	branch="${HUB_DEPLOY_BRANCH:-feat/subscription-hub}"
+	branch="${HUB_DEPLOY_BRANCH:-main}"
 fi
 
 mkdir -p "$state_dir"
