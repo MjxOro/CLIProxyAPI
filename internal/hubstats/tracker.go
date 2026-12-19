@@ -22,15 +22,37 @@ import (
 // writes; older unsaved events are dropped first.
 const maxPendingEvents = 100_000
 
+// ModelPricing holds USD prices per 1M tokens for one model. It is filled from live
+// discovery metadata at request time and never stored in the database.
+type ModelPricing struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cache_read,omitempty"`
+	CacheWrite float64 `json:"cache_write,omitempty"`
+}
+
+// ModelUsage counts one model's requests and tokens for a credential.
+type ModelUsage struct {
+	Model            string        `json:"model"`
+	Requests         int64         `json:"requests"`
+	Failures         int64         `json:"failures"`
+	InputTokens      int64         `json:"input_tokens"`
+	OutputTokens     int64         `json:"output_tokens"`
+	CacheReadTokens  int64         `json:"cache_read_tokens"`
+	CacheWriteTokens int64         `json:"cache_write_tokens"`
+	Pricing          *ModelPricing `json:"pricing,omitempty"`
+}
+
 // TokenUsage counts upstream model requests and tokens.
 type TokenUsage struct {
-	Requests         int64     `json:"requests"`
-	Failures         int64     `json:"failures"`
-	InputTokens      int64     `json:"input_tokens"`
-	OutputTokens     int64     `json:"output_tokens"`
-	CacheReadTokens  int64     `json:"cache_read_tokens"`
-	CacheWriteTokens int64     `json:"cache_write_tokens"`
-	LastRequestAt    time.Time `json:"last_request_at,omitzero"`
+	Requests         int64        `json:"requests"`
+	Failures         int64        `json:"failures"`
+	InputTokens      int64        `json:"input_tokens"`
+	OutputTokens     int64        `json:"output_tokens"`
+	CacheReadTokens  int64        `json:"cache_read_tokens"`
+	CacheWriteTokens int64        `json:"cache_write_tokens"`
+	LastRequestAt    time.Time    `json:"last_request_at,omitzero"`
+	Models           []ModelUsage `json:"models,omitempty"`
 }
 
 // Client is one client key (normally one machine) that authenticated to the proxy.

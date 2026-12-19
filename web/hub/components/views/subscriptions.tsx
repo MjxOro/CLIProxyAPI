@@ -1,30 +1,85 @@
 "use client";
 
-import { LogIn, RotateCcw, Trash2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { ChevronDown, LogIn, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import * as Result from "effect/Result";
 import { errorMessage, run } from "@/lib/api/client";
 import { addFireworksKey, removeFireworksKey } from "@/lib/api/fireworks";
 import { addGeminiKey, removeGeminiKey } from "@/lib/api/gemini";
 import { addMetaKey, removeMetaKey } from "@/lib/api/meta";
+import { addStencilKey, removeStencilKey } from "@/lib/api/stencil";
 import { addVercelKey, removeVercelKey } from "@/lib/api/vercel";
-import { resetCooldown, type Account, type CompatProvider, type FireworksKey, type GeminiKey, type MetaKey, type VercelKey } from "@/lib/api/hub";
+import { resetCooldown, type Account, type CompatProvider, type FireworksKey, type GeminiKey, type MetaKey, type StencilKey, type VercelKey } from "@/lib/api/hub";
 import { useNow } from "@/lib/hooks/useResource";
 import { useHub, useHubData } from "@/lib/hub-context";
-import { accountTitle, healthOf, needsSignIn, PROVIDER_LOGIN, PROVIDERS } from "@/lib/domain";
-import { local, relative } from "@/lib/format";
+import { accountTitle, healthOf, needsSignIn, providerLabel, PROVIDER_LOGIN, PROVIDERS } from "@/lib/domain";
+import { relative } from "@/lib/format";
 import { useFlow } from "../flow";
-import { QuotaAsOf, QuotaWindowView } from "../quota";
-import { UsageStats } from "../usage-stats";
-import { Button, Card, ErrorNote, Input, PageHeading, Pill, SectionTitle, toneText } from "../ui";
+import { AgyCard } from "../agy";
+import { QuotaAsOf } from "../quota";
+import { AccountQuotaStrip } from "../quota";
+import { CostEstimate } from "../pay-per-use";
+import { estimateAccountCost, formatCacheSaved, formatEstimate } from "@/lib/pricing";
+import { ProviderLinks } from "../provider-links";
+import { Button, Card, Empty, ErrorNote, Input, PageHeading, Panel, StatusDot } from "../ui";
 
-function GeminiRow({ entry, onError }: { readonly entry: GeminiKey; readonly onError: (message: string) => void }) {
+type KeyKind = "gemini" | "meta" | "vercel" | "fireworks" | "stencil";
+
+const KEY_KINDS: Readonly<Record<KeyKind, { readonly label: string; readonly id: string; readonly placeholder: string; readonly docs: string; readonly note: ReactNode }>> = {
+  gemini: {
+    label: "Gemini API key",
+    id: "gemini-key",
+    placeholder: "Gemini API key",
+    docs: "https://aistudio.google.com/apikey",
+    note: <>From Google AI Studio, billed per token. Use a billing-enabled project: Google may train on free-tier prompts.</>,
+  },
+  meta: {
+    label: "Meta API key",
+    id: "meta-key",
+    placeholder: "Meta Model API key",
+    docs: "https://dev.meta.ai/api-keys",
+    note: <>From dev.meta.ai, billed per token. Exposes Meta Muse models.</>,
+  },
+  vercel: {
+    label: "Vercel AI Gateway key",
+    id: "vercel-key",
+    placeholder: "vck_…",
+    docs: "https://vercel.com/dashboard",
+    note: <>Auto-discovers models and exposes them as <code className="tnum">vercel/&lt;provider&gt;/&lt;model&gt;</code>.</>,
+  },
+  fireworks: {
+    label: "Fireworks AI key",
+    id: "fireworks-key",
+    placeholder: "fw_…",
+    docs: "https://app.fireworks.ai/settings/users/api-keys",
+    note: <>Auto-discovers models and exposes them as <code className="tnum">fireworks/&lt;model&gt;</code>.</>,
+  },
+  stencil: {
+    label: "OMP Pass key",
+    id: "stencil-key",
+    placeholder: "sk-omp-…",
+    docs: "https://omp.sh/",
+    note: <>Shared omp pass allowance: auto-discovers Stencil Cloud models as <code className="tnum">stencil/&lt;vendor&gt;/&lt;model&gt;</code> and powers <code className="tnum">/v1/spotlight</code> for every machine.</>,
+  },
+};
+
+function KeyRow({ kind, entry, onError }: { readonly kind: KeyKind; readonly entry: GeminiKey | MetaKey | VercelKey | FireworksKey | StencilKey; readonly onError: (message: string) => void }) {
   const { hub } = useHub();
   const [busy, setBusy] = useState(false);
   const remove = async () => {
-    if (!window.confirm(`Remove Gemini key ${entry.hint}? Gemini requests stop using it immediately.`)) return;
+    if (!window.confirm(`Remove this ${KEY_KINDS[kind].label} (${entry.hint})? Its models stop working immediately.`)) return;
     setBusy(true);
-    const result = await run(removeGeminiKey(entry.id));
+    const effect =
+      kind === "gemini"
+        ? removeGeminiKey(entry.id)
+        : kind === "meta"
+          ? removeMetaKey(entry.id)
+          : kind === "vercel"
+            ? removeVercelKey(entry.id)
+            : kind === "stencil"
+              ? removeStencilKey(entry.id)
+              : removeFireworksKey(entry.id);
+    const result = await run(effect);
     setBusy(false);
     if (Result.isSuccess(result)) {
       onError("");
@@ -32,456 +87,460 @@ function GeminiRow({ entry, onError }: { readonly entry: GeminiKey; readonly onE
     } else onError(`Remove failed: ${errorMessage(result.failure)}`);
   };
   return (
-    <Card>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="break-all font-semibold">{entry.hint}</div>
-          <div className="break-all text-xs text-muted">API key · {entry.base_url || "Google AI Studio"}</div>
+    <li className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3">
+      <div className="min-w-0">
+        <div className="break-all font-medium">{entry.hint}</div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-muted">
+          <span>{KEY_KINDS[kind].label}</span>
+          <CostEstimate provider={kind} usage={entry.token_usage} />
+          <ProviderLinks provider={kind} />
         </div>
-        <Pill tone="info">Pay per token</Pill>
       </div>
-      <p className="mt-2 text-sm text-muted">No limits: billed per token.</p>
-      <div className="mt-3">
-        <UsageStats usage={entry.token_usage} />
-      </div>
-      <div className="mt-3">
-        <Button variant="danger" busy={busy} onClick={() => void remove()}>
-          <Trash2 aria-hidden className="size-4" />
-          Remove
-        </Button>
-      </div>
-    </Card>
+      <Button variant="danger" busy={busy} onClick={() => void remove()} className="min-h-8 px-2">
+        <Trash2 aria-hidden className="size-3.5" />
+        Remove
+      </Button>
+    </li>
   );
 }
 
-function MetaRow({ entry, onError }: { readonly entry: MetaKey; readonly onError: (message: string) => void }) {
-  const { hub } = useHub();
-  const [busy, setBusy] = useState(false);
-  const remove = async () => {
-    if (!window.confirm(`Remove Meta key ${entry.hint}? Meta Muse requests stop using it immediately.`)) return;
-    setBusy(true);
-    const result = await run(removeMetaKey(entry.id));
-    setBusy(false);
-    if (Result.isSuccess(result)) {
-      onError("");
-      hub.refresh();
-    } else onError(`Remove failed: ${errorMessage(result.failure)}`);
-  };
-  return (
-    <Card>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="break-all font-semibold">{entry.hint}</div>
-          <div className="break-all text-xs text-muted">API key · {entry.base_url || "https://api.meta.ai/v1"}</div>
-        </div>
-        <Pill tone="info">Pay per token</Pill>
-      </div>
-      <p className="mt-2 text-sm text-muted">Meta Muse models (muse-spark-1.3, muse-wonder-1.0, muse-ember-1.0).</p>
-      <div className="mt-3">
-        <UsageStats usage={entry.token_usage} />
-      </div>
-      <div className="mt-3">
-        <Button variant="danger" busy={busy} onClick={() => void remove()}>
-          <Trash2 aria-hidden className="size-4" />
-          Remove
-        </Button>
-      </div>
-    </Card>
-  );
-}
-
-function VercelRow({ entry, onError }: { readonly entry: VercelKey; readonly onError: (message: string) => void }) {
-  const { hub } = useHub();
-  const [busy, setBusy] = useState(false);
-  const remove = async () => {
-    if (!window.confirm(`Remove Vercel AI Gateway key ${entry.hint}? vercel/* requests stop using it immediately.`)) return;
-    setBusy(true);
-    const result = await run(removeVercelKey(entry.id));
-    setBusy(false);
-    if (Result.isSuccess(result)) {
-      onError("");
-      hub.refresh();
-    } else onError(`Remove failed: ${errorMessage(result.failure)}`);
-  };
-  return (
-    <Card>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="break-all font-semibold">{entry.hint}</div>
-          <div className="break-all text-xs text-muted">API key · {entry.base_url || "https://ai-gateway.vercel.sh/v1"}</div>
-        </div>
-        <Pill tone="info">Pay per token</Pill>
-      </div>
-      <p className="mt-2 text-sm text-muted">
-        Vercel AI Gateway models exposed under <code className="font-mono">vercel/&lt;provider&gt;/&lt;model&gt;</code> (auto-discovered from <code className="font-mono">/v1/models</code>).
-      </p>
-      <div className="mt-3">
-        <UsageStats usage={entry.token_usage} />
-      </div>
-      <div className="mt-3">
-        <Button variant="danger" busy={busy} onClick={() => void remove()}>
-          <Trash2 aria-hidden className="size-4" />
-          Remove
-        </Button>
-      </div>
-    </Card>
-  );
-}
-
-function FireworksRow({ entry, onError }: { readonly entry: FireworksKey; readonly onError: (message: string) => void }) {
-  const { hub } = useHub();
-  const [busy, setBusy] = useState(false);
-  const remove = async () => {
-    if (!window.confirm(`Remove Fireworks AI key ${entry.hint}? fireworks/* requests stop using it immediately.`)) return;
-    setBusy(true);
-    const result = await run(removeFireworksKey(entry.id));
-    setBusy(false);
-    if (Result.isSuccess(result)) {
-      onError("");
-      hub.refresh();
-    } else onError(`Remove failed: ${errorMessage(result.failure)}`);
-  };
-  return (
-    <Card>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="break-all font-semibold">{entry.hint}</div>
-          <div className="break-all text-xs text-muted">API key · {entry.base_url || "https://api.fireworks.ai/inference/v1"}</div>
-        </div>
-        <Pill tone="info">Pay per token</Pill>
-      </div>
-      <p className="mt-2 text-sm text-muted">
-        Fireworks AI models exposed under <code className="font-mono">fireworks/&lt;model&gt;</code> (auto-discovered from <code className="font-mono">/inference/v1/models</code>).
-      </p>
-      <div className="mt-3">
-        <UsageStats usage={entry.token_usage} />
-      </div>
-      <div className="mt-3">
-        <Button variant="danger" busy={busy} onClick={() => void remove()}>
-          <Trash2 aria-hidden className="size-4" />
-          Remove
-        </Button>
-      </div>
-    </Card>
-  );
-}
-
-function CompatProviderRow({ entry }: { readonly entry: CompatProvider }) {
+function CompatRow({ entry }: { readonly entry: CompatProvider }) {
   const keys = entry.keys ?? 0;
   return (
-    <Card>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="break-words font-semibold">{entry.name}</div>
-          <div className="break-all text-xs text-muted">
-            {keys} {keys === 1 ? "key" : "keys"} · {entry.base_url || "OpenAI-compatible provider"}
-          </div>
-        </div>
-        <Pill tone="info">Pay per token</Pill>
+    <li className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-3">
+      <div className="min-w-0">
+        <div className="font-medium">{entry.name}</div>
+        <div className="tnum truncate text-[12px] text-muted">{entry.base_url || "OpenAI-compatible"}</div>
       </div>
-      <div className="mt-3">
-        <UsageStats usage={entry.token_usage} />
+      <div className="flex shrink-0 items-center gap-3 text-[12px] text-muted">
+        <CostEstimate provider={entry.name} usage={entry.token_usage} />
+        <ProviderLinks provider={entry.name} />
+        <span className="tnum">{keys} {keys === 1 ? "key" : "keys"}</span>
       </div>
-    </Card>
+    </li>
   );
 }
 
-function AccountCard({ account, now }: { readonly account: Account; readonly now: number }) {
+function AccountRow({ account, now }: { readonly account: Account; readonly now: number }) {
   const { start } = useFlow();
   const { hub } = useHub();
+  const [expanded, setExpanded] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState("");
   const health = healthOf(account.health);
-  const windows = account.quota_windows ?? [];
   const loginProvider = PROVIDER_LOGIN[account.provider];
   const urgent = needsSignIn(account);
   const cooling = Boolean(account.next_retry_after) || account.health === "limited";
-  const extra: Array<readonly [string, string]> = [];
-  if (account.access_token_expires_at) extra.push(["Token expires", `${relative(account.access_token_expires_at, now)} · ${local(account.access_token_expires_at)}`]);
-  extra.push(["Auto-refresh", account.can_refresh ? (account.last_refresh ? `last ${relative(account.last_refresh, now)}` : "on") : "off (fixed token)"]);
-  if (account.next_retry_after) extra.push(["Cooling until", `${relative(account.next_retry_after, now)} · ${local(account.next_retry_after)}`]);
+  const estimate = estimateAccountCost(account.token_usage, account.provider);
+  const hasUsage = (account.token_usage?.requests ?? 0) > 0;
+  const saved = estimate.cacheSaved ?? 0;
 
-  // After the account's usage was reset upstream (claude.ai, ChatGPT), the hub would otherwise keep
-  // skipping it until its recorded retry time.
   const reset = async () => {
     if (!account.auth_index) return;
     setResetting(true);
-    setResetError("");
     const result = await run(resetCooldown(account.auth_index));
     setResetting(false);
-    if (Result.isFailure(result)) setResetError(errorMessage(result.failure));
-    else hub.refresh();
+    if (Result.isSuccess(result)) {
+      hub.refresh();
+      setResetError("");
+    } else setResetError(`Reset failed: ${errorMessage(result.failure)}`);
   };
 
   return (
-    <Card alert={account.health === "sign_in"}>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="break-words font-semibold">{accountTitle(account)}</div>
-          <div className="break-all text-xs text-muted">
-            {account.provider} · {account.name ?? account.id}
-          </div>
+    <li className="px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
+          <StatusDot tone={health.tone} />
+          <span className="truncate font-medium">{accountTitle(account)}</span>
+          <span className="shrink-0 text-[12px] text-muted">{providerLabel(account.provider)}</span>
+          {health.tone !== "ok" ? <StatusDot tone={health.tone} label={health.label} /> : null}
+          <ChevronDown aria-hidden className={`ml-auto size-3.5 shrink-0 text-muted transition-transform duration-150 ${expanded ? "rotate-180" : ""}`} />
+        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {loginProvider && account.can_refresh !== false ? (
+            <Button variant={urgent ? "primary" : "ghost"} onClick={() => start(loginProvider, account.name ?? account.id, accountTitle(account))}>
+              <LogIn aria-hidden className="size-3.5" />
+              {urgent ? "Sign in again" : "Re-auth"}
+            </Button>
+          ) : null}
+          {cooling && account.auth_index ? (
+            <Button variant="ghost" busy={resetting} onClick={() => void reset()} title="Clear the retry wait after resetting usage upstream">
+              <RotateCcw aria-hidden className="size-3.5" />
+              Reset
+            </Button>
+          ) : null}
         </div>
-        <Pill tone={health.tone}>{health.label}</Pill>
       </div>
-      {account.health_detail ? <p className={`mt-1 text-sm ${toneText(health.tone)}`}>{account.health_detail}</p> : null}
-      {windows.length > 0 ? (
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          {windows.map((w) => (
-            <QuotaWindowView key={w.name} win={w} now={now} />
+      {account.health_detail ? <p className="mt-1 pl-3.5 text-[12px] text-warn">{account.health_detail}</p> : null}
+      <div className="mt-2 pl-3.5">
+        <AccountQuotaStrip account={account} now={now} />
+      </div>
+      {hasUsage && estimate.status !== "unavailable" ? (
+        <div className="tnum mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-3.5 text-[11px] text-muted">
+          <span>API-equiv. <span className="font-medium text-fg">{formatEstimate(estimate)}</span></span>
+          {saved > 0 ? (
+            <span className="text-ok">saved {formatCacheSaved(estimate)}</span>
+          ) : null}
+          <span title="Estimated at public API list prices from token usage; not your subscription bill.">
+            {estimate.partial ? "partial · " : ""}list price · not billed
+          </span>
+        </div>
+      ) : null}
+      {expanded ? (
+        <div className="mt-3 grid gap-2 pl-3.5 text-[12px] text-muted">
+          <div className="flex flex-wrap gap-x-3 gap-y-1">
+            <QuotaAsOf account={account} now={now} />
+            {account.provider === "google-ai-ultra" ? <ProviderLinks provider={account.provider} /> : null}
+          </div>
+          {!(loginProvider && account.can_refresh !== false) && urgent ? (
+            <p>Fixed token: replace it with a new one (Claude: <code className="tnum">claude setup-token</code> and <code className="tnum">-claude-setup-token</code> on the hub), or remove it and connect the subscription.</p>
+          ) : null}
+        </div>
+      ) : null}
+      {resetError ? <ErrorNote>{resetError}</ErrorNote> : null}
+    </li>
+  );
+}
+
+function ConnectPanel({ onClose, onError }: { readonly onClose: () => void; readonly onError: (message: string) => void }) {
+  const { hub } = useHub();
+  const { start } = useFlow();
+  const [tab, setTab] = useState<"plan" | "key">("plan");
+  const [agyOpen, setAgyOpen] = useState(false);
+  const [keyKind, setKeyKind] = useState<KeyKind | null>(null);
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const add = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!keyKind) return;
+    setBusy(true);
+    const effect =
+      keyKind === "meta"
+        ? addMetaKey(key.trim())
+        : keyKind === "vercel"
+          ? addVercelKey(key.trim())
+          : keyKind === "fireworks"
+            ? addFireworksKey(key.trim())
+            : keyKind === "stencil"
+              ? addStencilKey(key.trim())
+              : addGeminiKey(key.trim());
+    const result = await run(effect);
+    setBusy(false);
+    if (Result.isSuccess(result)) {
+      setKey("");
+      onError("");
+      setKeyKind(null);
+      hub.refresh();
+    } else {
+      onError(`Could not add the ${KEY_KINDS[keyKind].label}: ${errorMessage(result.failure)}`);
+    }
+  };
+
+  return (
+    <Card className="mb-4 scroll-mt-16">
+      <div className="flex items-center justify-between gap-2">
+        <div className="inline-flex rounded-md border border-line bg-bg p-0.5" role="tablist" aria-label="Connect type">
+          {(["plan", "key"] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              aria-selected={tab === t}
+              onClick={() => setTab(t)}
+              className={`min-h-8 rounded px-3 text-[13px] font-medium transition-colors duration-150 ${tab === t ? "bg-surface text-fg" : "text-muted hover:text-fg"}`}
+            >
+              {t === "plan" ? "Subscription plan" : "Pay-per-token key"}
+            </button>
           ))}
         </div>
-      ) : ["claude", "codex"].includes(account.provider) ? (
-        <p className="mt-2 text-sm text-muted">Limits appear after this account serves a request.</p>
-      ) : null}
-      {windows.length > 0 ? <div className="mt-2"><QuotaAsOf account={account} now={now} /></div> : null}
-      <div className="mt-3 flex flex-wrap gap-2">
-        {loginProvider && account.can_refresh !== false ? (
-          <Button variant={urgent ? "primary" : "secondary"} onClick={() => start(loginProvider, account.name ?? account.id, accountTitle(account))}>
-            <LogIn aria-hidden className="size-4" />
-            Sign in again
-          </Button>
-        ) : null}
-        {cooling && account.auth_index ? (
-          <Button variant="secondary" busy={resetting} onClick={() => void reset()} title="Use after the account's usage was reset: the hub stops waiting for its retry time">
-            <RotateCcw aria-hidden className="size-4" />
-            Usage was reset
-          </Button>
-        ) : null}
+        <Button variant="ghost" onClick={onClose} aria-label="Close connect panel" className="px-2">
+          <X aria-hidden className="size-4" />
+        </Button>
       </div>
-      {resetError ? <ErrorNote>{resetError}</ErrorNote> : null}
-      {!(loginProvider && account.can_refresh !== false) && urgent ? (
-        <p className="mt-3 text-sm text-muted">
-          Fixed token: replace it with a new one (for Claude, <code className="font-mono">claude setup-token</code> and{" "}
-          <code className="font-mono">-claude-setup-token</code> on the hub), or remove it and add the subscription above.
-        </p>
-      ) : null}
+
+      {tab === "plan" ? (
+        agyOpen ? (
+          <div className="mt-4">
+            <AgyCard title="Google Antigravity (agy)" subtitle="Gemini models through agy on the hub box." />
+          </div>
+        ) : (
+          <ul className="mt-3 grid gap-1">
+            {PROVIDERS.map((p) => (
+              <li key={p.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md px-2 py-2 hover:bg-surface-2">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium">{p.label}</div>
+                  <div className="text-[12px] text-muted">{p.hint}</div>
+                </div>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    if (p.id === "agy") setAgyOpen(true);
+                    else {
+                      start(p.id);
+                      onClose();
+                    }
+                  }}
+                >
+                  Sign in
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : (
+        <>
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {(Object.keys(KEY_KINDS) as KeyKind[]).map((k) => (
+              <button
+                key={k}
+                type="button"
+                aria-pressed={keyKind === k}
+                onClick={() => {
+                  setKeyKind(keyKind === k ? null : k);
+                  setKey("");
+                  onError("");
+                }}
+                className={`min-h-8 rounded-md border px-2.5 text-[13px] font-medium transition-colors duration-150 ${
+                  keyKind === k ? "border-accent bg-accent text-accent-fg" : "border-line-strong bg-surface text-fg hover:bg-surface-2"
+                }`}
+              >
+                {KEY_KINDS[k].label}
+              </button>
+            ))}
+          </div>
+          {keyKind ? (
+            <form onSubmit={(e) => void add(e)} className="mt-3 grid gap-2 border-t border-line pt-3">
+              <p className="text-[12px] text-muted">
+                {KEY_KINDS[keyKind].note}{" "}
+                <a className="text-accent underline underline-offset-2" href={KEY_KINDS[keyKind].docs} target="_blank" rel="noopener noreferrer">
+                  Get a key
+                </a>
+              </p>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  id={KEY_KINDS[keyKind].id}
+                  label={KEY_KINDS[keyKind].label}
+                  type="password"
+                  placeholder={KEY_KINDS[keyKind].placeholder}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  required
+                  value={key}
+                  onChange={(e) => setKey(e.target.value)}
+                />
+                <Button type="submit" variant="primary" busy={busy}>
+                  Add key
+                </Button>
+              </div>
+            </form>
+          ) : null}
+        </>
+      )}
     </Card>
+  );
+}
+
+/** agy on the hub box signs in outside the OAuth flow: folded behind a button to keep the page quiet. */
+function AgySection() {
+  const [open, setOpen] = useState(false);
+  if (!open) {
+    return (
+      <Button variant="ghost" onClick={() => setOpen(true)} className="px-1">
+        <LogIn aria-hidden className="size-3.5" />
+        Sign in to agy on the hub box
+      </Button>
+    );
+  }
+  return (
+    <div className="px-4 py-3">
+      <AgyCard title="Antigravity CLI (agy)" subtitle="The agy installed on the hub box for your terminal and agents." />
+    </div>
   );
 }
 
 export function SubscriptionsView() {
   const hub = useHubData();
-  const { hub: resource } = useHub();
-  const { start } = useFlow();
   const now = useNow(15_000);
-  const [addingKind, setAddingKind] = useState<"gemini" | "meta" | "vercel" | "fireworks" | null>(null);
-  const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState("");
 
-  const toggleAdding = (kind: "gemini" | "meta" | "vercel" | "fireworks") => {
-    setAddingKind((prev) => (prev === kind ? null : kind));
-    setKey("");
-    setError("");
-  };
-
-  const add = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!addingKind) return;
-    setBusy(true);
-    const effect =
-      addingKind === "meta"
-        ? addMetaKey(key.trim())
-        : addingKind === "vercel"
-          ? addVercelKey(key.trim())
-          : addingKind === "fireworks"
-            ? addFireworksKey(key.trim())
-            : addGeminiKey(key.trim());
-    const result = await run(effect);
-    setBusy(false);
-    if (Result.isSuccess(result)) {
-      setKey("");
-      setError("");
-      setAddingKind(null);
-      resource.refresh();
-    } else {
-      const label = addingKind === "meta" ? "Meta" : addingKind === "vercel" ? "Vercel" : addingKind === "fireworks" ? "Fireworks" : "Gemini";
-      setError(`Could not add the ${label} key: ${errorMessage(result.failure)}`);
-    }
-  };
-
-  const byProvider = new Map<string, Account[]>();
+  const accountsByProvider = new Map<string, Account[]>();
+  let agyHost: Account | undefined;
   for (const account of hub.accounts) {
-    if (account.provider === "agy-host") continue; // shown in the google · agy group
-    const list = byProvider.get(account.provider);
+    if (account.provider === "agy-host") {
+      agyHost = account;
+      continue;
+    }
+    const list = accountsByProvider.get(account.provider);
     if (list) list.push(account);
-    else byProvider.set(account.provider, [account]);
+    else accountsByProvider.set(account.provider, [account]);
   }
+
+  const empty =
+    hub.accounts.length === 0 &&
+    hub.geminiKeys.length === 0 &&
+    hub.metaKeys.length === 0 &&
+    hub.vercelKeys.length === 0 &&
+    hub.fireworksKeys.length === 0 &&
+    hub.stencilKeys.length === 0 &&
+    hub.compatProviders.length === 0;
 
   return (
     <>
-      <PageHeading title="Subscriptions" />
-      <Card>
-        <h2 className="font-semibold">Add a subscription</h2>
-        <p className="mt-1 text-sm text-muted">Sign in to the provider; the hub keeps the login refreshed from then on.</p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          {PROVIDERS.map((p) => (
-            <Button key={p.id} onClick={() => start(p.id)}>
-              {p.label}
-            </Button>
-          ))}
-          <Button variant={addingKind === "gemini" ? "primary" : "secondary"} aria-expanded={addingKind === "gemini"} onClick={() => toggleAdding("gemini")}>
-            Gemini API key (pay per token)
-          </Button>
-          <Button variant={addingKind === "meta" ? "primary" : "secondary"} aria-expanded={addingKind === "meta"} onClick={() => toggleAdding("meta")}>
-            Meta API key (Muse)
-          </Button>
-          <Button variant={addingKind === "vercel" ? "primary" : "secondary"} aria-expanded={addingKind === "vercel"} onClick={() => toggleAdding("vercel")}>
-            Vercel AI Gateway key
-          </Button>
-          <Button variant={addingKind === "fireworks" ? "primary" : "secondary"} aria-expanded={addingKind === "fireworks"} onClick={() => toggleAdding("fireworks")}>
-            Fireworks AI key
-          </Button>
-        </div>
-        <p className="mt-2 text-xs text-muted">
-          Google Antigravity signs your Google AI plan in through agy, which keeps the login; its Gemini models then appear for every API key. Gemini, Meta, Vercel AI Gateway, and Fireworks AI keys are billed per token instead.
-        </p>
-        {addingKind === "gemini" ? (
-          <form onSubmit={(e) => void add(e)} className="mt-4 border-t border-line pt-4">
-            <p className="text-sm text-muted">
-              A Gemini API key from{" "}
-              <a className="underline" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">
-                Google AI Studio
-              </a>
-              , billed per token. Use a project with billing on: Google may train on free-tier prompts.
-            </p>
-            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-              <Input id="gemini-key" label="Gemini API key" type="password" placeholder="Gemini API key" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={key} onChange={(e) => setKey(e.target.value)} />
-              <Button type="submit" variant="primary" busy={busy}>
-                Add
-              </Button>
-            </div>
-          </form>
-        ) : null}
-        {addingKind === "meta" ? (
-          <form onSubmit={(e) => void add(e)} className="mt-4 border-t border-line pt-4">
-            <p className="text-sm text-muted">
-              A Meta Model API key from{" "}
-              <a className="underline" href="https://dev.meta.ai/api-keys" target="_blank" rel="noopener noreferrer">
-                dev.meta.ai/api-keys
-              </a>
-              , billed per token. Exposes Meta Muse models (<code className="font-mono">muse-spark-1.3</code>, <code className="font-mono">muse-wonder-1.0</code>, <code className="font-mono">muse-ember-1.0</code>, etc.) via <code className="font-mono">https://api.meta.ai/v1</code>.
-            </p>
-            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-              <Input id="meta-key" label="Meta API key" type="password" placeholder="Meta Model API key" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={key} onChange={(e) => setKey(e.target.value)} />
-              <Button type="submit" variant="primary" busy={busy}>
-                Add
-              </Button>
-            </div>
-          </form>
-        ) : null}
-        {addingKind === "vercel" ? (
-          <form onSubmit={(e) => void add(e)} className="mt-4 border-t border-line pt-4">
-            <p className="text-sm text-muted">
-              A Vercel AI Gateway key from{" "}
-              <a className="underline" href="https://vercel.com/dashboard" target="_blank" rel="noopener noreferrer">
-                Vercel AI Gateway
-              </a>
-              , billed per token. Auto-discovers language models from <code className="font-mono">https://ai-gateway.vercel.sh/v1</code> and exposes them under <code className="font-mono">vercel/&lt;provider&gt;/&lt;model&gt;</code> (for example <code className="font-mono">vercel/anthropic/claude-opus-5.5</code>, <code className="font-mono">vercel/openai/gpt-6.1-sol</code>).
-            </p>
-            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-              <Input id="vercel-key" label="Vercel AI Gateway key" type="password" placeholder="Vercel AI Gateway API key (vck_...)" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={key} onChange={(e) => setKey(e.target.value)} />
-              <Button type="submit" variant="primary" busy={busy}>
-                Add
-              </Button>
-            </div>
-          </form>
-        ) : null}
-        {addingKind === "fireworks" ? (
-          <form onSubmit={(e) => void add(e)} className="mt-4 border-t border-line pt-4">
-            <p className="text-sm text-muted">
-              A Fireworks AI API key from{" "}
-              <a className="underline" href="https://app.fireworks.ai/settings/users/api-keys" target="_blank" rel="noopener noreferrer">
-                Fireworks AI
-              </a>
-              , billed per token. Auto-discovers models from <code className="font-mono">https://api.fireworks.ai/inference/v1</code> and exposes them under <code className="font-mono">fireworks/&lt;model&gt;</code> (for example <code className="font-mono">fireworks/deepseek-v4p1-flash-1214-ultrafast</code>, <code className="font-mono">fireworks/glm-5p3-fast</code>).
-            </p>
-            <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-              <Input id="fireworks-key" label="Fireworks AI key" type="password" placeholder="Fireworks AI API key (fw_...)" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={key} onChange={(e) => setKey(e.target.value)} />
-              <Button type="submit" variant="primary" busy={busy}>
-                Add
-              </Button>
-            </div>
-          </form>
-        ) : null}
-        {error ? (
-          <div className="mt-2">
-            <ErrorNote>{error}</ErrorNote>
-          </div>
-        ) : null}
-      </Card>
+      <PageHeading title="Accounts" sub="Plans and API keys the hub routes through">
+        <Button variant="primary" onClick={() => setConnecting((v) => !v)} aria-expanded={connecting}>
+          {connecting ? <X aria-hidden className="size-4" /> : <Plus aria-hidden className="size-4" />}
+          {connecting ? "Close" : "Connect"}
+        </Button>
+      </PageHeading>
 
-      {[...byProvider].map(([provider, list]) => (
-        <section key={provider}>
-          <SectionTitle>
-            {provider} · {list.length} {list.length === 1 ? "account" : "accounts"}
-          </SectionTitle>
-          <div className="grid gap-3 xl:grid-cols-2">
-            {list.map((a) => (
-              <AccountCard key={a.id} account={a} now={now} />
-            ))}
+      {connecting ? <ConnectPanel onClose={() => setConnecting(false)} onError={setError} /> : null}
+      {error ? (
+        <div className="mb-3">
+          <ErrorNote>{error}</ErrorNote>
+        </div>
+      ) : null}
+
+      {empty && !connecting ? (
+        <Empty title="Nothing connected yet">Use Connect above to sign in to a plan or add a pay-per-token key.</Empty>
+      ) : null}
+
+      {[...accountsByProvider].map(([provider, list]) => {
+        const sorted = [...list].sort((a, b) => Number(needsSignIn(b)) - Number(needsSignIn(a)));
+        return (
+          <section key={provider}>
+            <div className="mb-2 mt-6 flex items-baseline justify-between gap-2">
+              <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">{providerLabel(provider)}</h2>
+              <span className="tnum text-[11px] text-muted">{list.length}</span>
+            </div>
+            <Panel>
+              <ul className="divide-y divide-line">
+                {sorted.map((a) => (
+                  <AccountRow key={a.id} account={a} now={now} />
+                ))}
+              </ul>
+            </Panel>
+          </section>
+        );
+      })}
+
+      {agyHost ? (
+        <section>
+          <div className="mb-2 mt-6 flex items-baseline justify-between gap-2">
+            <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Local host agy</h2>
+            <span className="tnum text-[11px] text-muted">1</span>
+          </div>
+          <Panel>
+            <ul className="divide-y divide-line">
+              <AccountRow account={agyHost} now={now} />
+            </ul>
+          </Panel>
+          <div className="mt-2">
+            <AgySection />
           </div>
         </section>
-      ))}
+      ) : null}
+
       {hub.geminiKeys.length > 0 ? (
         <section>
-          <SectionTitle>
-            gemini · {hub.geminiKeys.length} {hub.geminiKeys.length === 1 ? "key" : "keys"}
-          </SectionTitle>
-          <div className="grid gap-3 xl:grid-cols-2">
-            {hub.geminiKeys.map((entry) => (
-              <GeminiRow key={entry.id} entry={entry} onError={setError} />
-            ))}
+          <div className="mb-2 mt-6 flex items-baseline justify-between gap-2">
+            <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Gemini API keys</h2>
+            <span className="tnum text-[11px] text-muted">{hub.geminiKeys.length}</span>
           </div>
+          <Panel>
+            <ul className="divide-y divide-line">
+              {hub.geminiKeys.map((entry) => (
+                <KeyRow key={entry.id} kind="gemini" entry={entry} onError={setError} />
+              ))}
+            </ul>
+          </Panel>
         </section>
       ) : null}
+
       {hub.metaKeys.length > 0 ? (
         <section>
-          <SectionTitle>
-            meta · {hub.metaKeys.length} {hub.metaKeys.length === 1 ? "key" : "keys"}
-          </SectionTitle>
-          <div className="grid gap-3 xl:grid-cols-2">
-            {hub.metaKeys.map((entry) => (
-              <MetaRow key={entry.id} entry={entry} onError={setError} />
-            ))}
+          <div className="mb-2 mt-6 flex items-baseline justify-between gap-2">
+            <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Meta API keys</h2>
+            <span className="tnum text-[11px] text-muted">{hub.metaKeys.length}</span>
           </div>
+          <Panel>
+            <ul className="divide-y divide-line">
+              {hub.metaKeys.map((entry) => (
+                <KeyRow key={entry.id} kind="meta" entry={entry} onError={setError} />
+              ))}
+            </ul>
+          </Panel>
         </section>
       ) : null}
+
       {hub.vercelKeys.length > 0 ? (
         <section>
-          <SectionTitle>
-            vercel · {hub.vercelKeys.length} {hub.vercelKeys.length === 1 ? "key" : "keys"}
-          </SectionTitle>
-          <div className="grid gap-3 xl:grid-cols-2">
-            {hub.vercelKeys.map((entry) => (
-              <VercelRow key={entry.id} entry={entry} onError={setError} />
-            ))}
+          <div className="mb-2 mt-6 flex items-baseline justify-between gap-2">
+            <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Vercel AI Gateway keys</h2>
+            <span className="tnum text-[11px] text-muted">{hub.vercelKeys.length}</span>
           </div>
+          <Panel>
+            <ul className="divide-y divide-line">
+              {hub.vercelKeys.map((entry) => (
+                <KeyRow key={entry.id} kind="vercel" entry={entry} onError={setError} />
+              ))}
+            </ul>
+          </Panel>
         </section>
       ) : null}
+
       {hub.fireworksKeys.length > 0 ? (
         <section>
-          <SectionTitle>
-            fireworks · {hub.fireworksKeys.length} {hub.fireworksKeys.length === 1 ? "key" : "keys"}
-          </SectionTitle>
-          <div className="grid gap-3 xl:grid-cols-2">
-            {hub.fireworksKeys.map((entry) => (
-              <FireworksRow key={entry.id} entry={entry} onError={setError} />
-            ))}
+          <div className="mb-2 mt-6 flex items-baseline justify-between gap-2">
+            <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Fireworks AI keys</h2>
+            <span className="tnum text-[11px] text-muted">{hub.fireworksKeys.length}</span>
           </div>
+          <Panel>
+            <ul className="divide-y divide-line">
+              {hub.fireworksKeys.map((entry) => (
+                <KeyRow key={entry.id} kind="fireworks" entry={entry} onError={setError} />
+              ))}
+            </ul>
+          </Panel>
         </section>
       ) : null}
+
+      {hub.stencilKeys.length > 0 ? (
+        <section>
+          <div className="mb-2 mt-6 flex items-baseline justify-between gap-2">
+            <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">OMP Pass</h2>
+            <span className="tnum text-[11px] text-muted">{hub.stencilKeys.length}</span>
+          </div>
+          <Panel>
+            <ul className="divide-y divide-line">
+              {hub.stencilKeys.map((entry) => (
+                <KeyRow key={entry.id} kind="stencil" entry={entry} onError={setError} />
+              ))}
+            </ul>
+          </Panel>
+        </section>
+      ) : null}
+
       {hub.compatProviders.length > 0 ? (
         <section>
-          <SectionTitle>
-            openai-compatible · {hub.compatProviders.length} {hub.compatProviders.length === 1 ? "provider" : "providers"}
-          </SectionTitle>
-          <div className="grid gap-3 xl:grid-cols-2">
-            {hub.compatProviders.map((entry) => (
-              <CompatProviderRow key={entry.id} entry={entry} />
-            ))}
+          <div className="mb-2 mt-6 flex items-baseline justify-between gap-2">
+            <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">OpenAI-compatible</h2>
+            <span className="tnum text-[11px] text-muted">{hub.compatProviders.length}</span>
           </div>
+          <Panel>
+            <ul className="divide-y divide-line">
+              {hub.compatProviders.map((entry) => (
+                <CompatRow key={entry.id} entry={entry} />
+              ))}
+            </ul>
+          </Panel>
         </section>
       ) : null}
     </>

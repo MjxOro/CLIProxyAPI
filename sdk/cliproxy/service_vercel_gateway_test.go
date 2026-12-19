@@ -24,7 +24,7 @@ func TestBuildOpenAICompatibilityConfigModels_DiscoversVercelGatewayCatalog(t *t
 		_, _ = w.Write([]byte(`{
 			"object": "list",
 			"data": [
-				{"id": "anthropic/claude-opus-5.5", "name": "Claude Opus 5.5", "type": "language", "context_window": 1000000, "max_tokens": 128000},
+				{"id": "anthropic/claude-opus-5.5", "name": "Claude Opus 5.5", "type": "language", "context_window": 1000000, "max_tokens": 128000, "pricing": {"input": "0.000004", "output": "0.00002", "input_cache_read": "0.0000002"}},
 				{"id": "anthropic/claude-opus-5.5-batch", "name": "Claude Opus 5.5 Batch", "type": "language", "context_window": 1000000, "max_tokens": 128000},
 				{"id": "openai/gpt-6.1-sol", "name": "GPT 6.1 Sol", "type": "language", "context_window": 400000, "max_tokens": 64000},
 				{"id": "alibaba/happywan", "name": "HappyWan", "type": "video", "context_window": 0, "max_tokens": 0}
@@ -63,6 +63,15 @@ func TestBuildOpenAICompatibilityConfigModels_DiscoversVercelGatewayCatalog(t *t
 	}
 	if models[1].ID != "openai/gpt-6.1-sol" || models[1].MaxCompletionTokens != 64000 {
 		t.Fatalf("models[1] = %+v", models[1])
+	}
+	if models[0].DiscoveryMetadata == nil || models[0].DiscoveryMetadata.Pricing == nil ||
+		models[0].DiscoveryMetadata.Pricing.Prompt != "0.000004" ||
+		models[0].DiscoveryMetadata.Pricing.Completion != "0.00002" ||
+		models[0].DiscoveryMetadata.Pricing.InputCacheRead != "0.0000002" {
+		t.Fatalf("models[0] pricing metadata = %+v", models[0].DiscoveryMetadata)
+	}
+	if models[1].DiscoveryMetadata != nil {
+		t.Fatalf("models[1] without pricing got metadata %+v", models[1].DiscoveryMetadata)
 	}
 
 	// Second call must hit the TTL cache rather than querying upstream again.

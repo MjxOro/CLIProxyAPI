@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	googleaiauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/googleai"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/hubstats"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -74,6 +77,12 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 			}
 		}
 		windows := coreauth.ObservedQuotaWindows(auth.Provider, quotaState, now)
+		if strings.EqualFold(strings.TrimSpace(auth.Provider), googleaiauth.ProviderID) && len(windows) == 0 {
+			if fetched, observedAt := h.fetchGoogleAIUltraQuota(c.Request.Context(), auth); len(fetched) > 0 {
+				windows = fetched
+				entry["quota_observed_at"] = observedAt
+			}
+		}
 		health, detail := hubCredentialHealth(auth, windows, now)
 		entry["health"] = health
 		entry["health_detail"] = detail
@@ -106,6 +115,7 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	metaKeys := hubMetaKeys(h.cfg.MetaKey)
 	vercelKeys := hubVercelKeys(h.cfg.OpenAICompatibility)
 	fireworksKeys := hubFireworksKeys(h.cfg.OpenAICompatibility)
+	stencilKeys := hubStencilKeys(h.cfg.OpenAICompatibility)
 	compatProviders := hubCompatProviders(h.cfg.OpenAICompatibility, auths, activity.Accounts)
 	h.mu.Unlock()
 
@@ -133,6 +143,30 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	}, auths, func(auth *coreauth.Auth) bool {
 		return strings.EqualFold(strings.TrimSpace(auth.Attributes["compat_name"]), hubFireworksCompatName)
 	}, activity.Accounts, "openai-compatibility:fireworks:")
+	attachHubKeyUsage(stencilKeys, func(k *hubStencilKey) string { return k.ID }, func(k *hubStencilKey, authID string, usage hubstats.TokenUsage) {
+		k.AuthID = authID
+		k.TokenUsage = usage
+	}, auths, func(auth *coreauth.Auth) bool {
+		return strings.EqualFold(strings.TrimSpace(auth.Attributes["compat_name"]), hubStencilCompatName) || strings.EqualFold(strings.TrimSpace(auth.Provider), hubStencilCompatName)
+	}, activity.Accounts, "openai-compatibility:stencil:")
+	for i := range geminiKeys {
+		attachModelPricing(&geminiKeys[i].TokenUsage, "gemini")
+	}
+	for i := range metaKeys {
+		attachModelPricing(&metaKeys[i].TokenUsage, "meta")
+	}
+	for i := range vercelKeys {
+		attachModelPricing(&vercelKeys[i].TokenUsage, hubVercelCompatName)
+	}
+	for i := range fireworksKeys {
+		attachModelPricing(&fireworksKeys[i].TokenUsage, hubFireworksCompatName)
+	}
+	for i := range stencilKeys {
+		attachModelPricing(&stencilKeys[i].TokenUsage, hubStencilCompatName)
+	}
+	for i := range compatProviders {
+		attachModelPricing(&compatProviders[i].TokenUsage, compatProviders[i].Name)
+	}
 	totals := hubTotalUsage(activity.Accounts)
 
 	c.JSON(http.StatusOK, gin.H{
@@ -143,6 +177,7 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 		"meta_keys":        metaKeys,
 		"vercel_keys":      vercelKeys,
 		"fireworks_keys":   fireworksKeys,
+		"stencil_keys":     stencilKeys,
 		"compat_providers": compatProviders,
 		"totals":           totals,
 		"rejected":         activity.Rejected,
@@ -200,6 +235,44 @@ func hubHasRefreshToken(auth *coreauth.Auth) bool {
 	return false
 }
 
+// fetchGoogleAIUltraQuota reads the plan's monthly allowance from Google's per-user quota
+// endpoint. It returns nil when the token is unavailable or the call fails; the row then
+// falls back to any passive quota snapshot or "no limit data yet".
+func (h *Handler) fetchGoogleAIUltraQuota(ctx context.Context, auth *coreauth.Auth) ([]coreauth.QuotaWindow, time.Time) {
+	if auth == nil || auth.Metadata == nil {
+		return nil, time.Time{}
+	}
+	accessToken, _ := auth.Metadata["access_token"].(string)
+	if strings.TrimSpace(accessToken) == "" {
+		return nil, time.Time{}
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	proxyURL := strings.TrimSpace(auth.ProxyURL)
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+	if proxyURL != "" {
+		if parsed, errParse := url.Parse(proxyURL); errParse == nil {
+			httpClient.Transport = &http.Transport{Proxy: http.ProxyURL(parsed)}
+		}
+	}
+	client := googleaiauth.NewClient(httpClient)
+	usage, errFetch := client.FetchUsage(fetchCtx, accessToken)
+	if errFetch != nil || usage == nil {
+		return nil, time.Time{}
+	}
+	state := coreauth.QuotaState{
+		ObservedAt: time.Now().UTC(),
+		Signals: map[string]string{
+			http.CanonicalHeaderKey(googleaiauth.QuotaSignalRemainingPercentage): strconv.FormatFloat(usage.RemainingPercentage, 'f', -1, 64),
+		},
+	}
+	if strings.TrimSpace(usage.ResetTime) != "" {
+		state.Signals[http.CanonicalHeaderKey(googleaiauth.QuotaSignalResetTime)] = usage.ResetTime
+	}
+	windows := coreauth.ObservedQuotaWindows(googleaiauth.ProviderID, state, state.ObservedAt)
+	return windows, state.ObservedAt
+}
+
 // hubAgyAccount returns the dashboard row for the Google account the host's agy is signed in
 // with, carrying the quota agy last reported (read by the host helper at most every few
 // minutes). It returns nil when the helper reports no signed-in account.
@@ -246,7 +319,7 @@ func (h *Handler) hubAgyAccount(ctx context.Context, usage hubstats.TokenUsage) 
 }
 
 // mergeTokenUsage sums counters across two TokenUsage snapshots and retains the latest
-// non-zero LastRequestAt timestamp.
+// non-zero LastRequestAt timestamp. Per-model totals are merged by model name.
 func mergeTokenUsage(a, b hubstats.TokenUsage) hubstats.TokenUsage {
 	out := hubstats.TokenUsage{
 		Requests:         a.Requests + b.Requests,
@@ -260,6 +333,36 @@ func mergeTokenUsage(a, b hubstats.TokenUsage) hubstats.TokenUsage {
 	if !b.LastRequestAt.IsZero() && (out.LastRequestAt.IsZero() || b.LastRequestAt.After(out.LastRequestAt)) {
 		out.LastRequestAt = b.LastRequestAt
 	}
+	out.Models = mergeModelUsage(a.Models, b.Models)
+	return out
+}
+
+// mergeModelUsage sums per-model counters by model name, ordered by name for stable output.
+func mergeModelUsage(a, b []hubstats.ModelUsage) []hubstats.ModelUsage {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	byModel := make(map[string]hubstats.ModelUsage, len(a)+len(b))
+	add := func(entries []hubstats.ModelUsage) {
+		for _, entry := range entries {
+			merged := byModel[entry.Model]
+			merged.Model = entry.Model
+			merged.Requests += entry.Requests
+			merged.Failures += entry.Failures
+			merged.InputTokens += entry.InputTokens
+			merged.OutputTokens += entry.OutputTokens
+			merged.CacheReadTokens += entry.CacheReadTokens
+			merged.CacheWriteTokens += entry.CacheWriteTokens
+			byModel[entry.Model] = merged
+		}
+	}
+	add(a)
+	add(b)
+	out := make([]hubstats.ModelUsage, 0, len(byModel))
+	for _, entry := range byModel {
+		out = append(out, entry)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Model < out[j].Model })
 	return out
 }
 
@@ -332,7 +435,7 @@ func hubCompatProviders(entries []config.OpenAICompatibility, auths []*coreauth.
 		}
 		name := strings.TrimSpace(compat.Name)
 		lowerName := strings.ToLower(name)
-		if lowerName == "" || lowerName == hubVercelCompatName || lowerName == hubFireworksCompatName {
+		if lowerName == "" || lowerName == hubVercelCompatName || lowerName == hubFireworksCompatName || lowerName == hubStencilCompatName {
 			continue
 		}
 		keyCount := 0

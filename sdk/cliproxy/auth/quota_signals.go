@@ -16,7 +16,7 @@ const (
 // passive credential-level quota snapshot understood by collectQuotaSignals.
 func ProviderSupportsQuotaObservation(provider string) bool {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "claude", "codex", "devin":
+	case "claude", "codex", "devin", "google-ai-ultra":
 		return true
 	default:
 		return false
@@ -175,6 +175,9 @@ func isQuotaSignalHeaderForProvider(provider, name string) bool {
 	}
 	if strings.HasPrefix(name, "anthropic-ratelimit-unified-") {
 		return provider == "claude"
+	}
+	if strings.HasPrefix(name, "x-google-ai-ultra-") {
+		return provider == "google-ai-ultra"
 	}
 	if strings.HasPrefix(name, "x-ratelimit-") {
 		// Observed Codex responses do not carry x-ratelimit-* headers; the only

@@ -16,6 +16,10 @@ func init() {
 	registerRefreshLead("xai", func() Authenticator { return NewXAIAuthenticator() })
 	registerRefreshLead("devin", func() Authenticator { return NewDevinAuthenticator() })
 	registerRefreshLead("meta", func() Authenticator { return NewMetaAuthenticator() })
+	cliproxyauth.RegisterRefreshLeadProvider("google-ai-ultra", func() *time.Duration {
+		lead := 5 * time.Minute
+		return &lead
+	})
 }
 
 func registerRefreshLead(provider string, factory func() Authenticator) {

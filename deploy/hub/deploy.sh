@@ -127,6 +127,12 @@ HUB_IMAGE_TAG="$HUB_COMMIT"
 HUB_SOURCE_DIR="$src"
 export HUB_VERSION HUB_COMMIT HUB_BUILD_DATE HUB_IMAGE_TAG HUB_SOURCE_DIR
 
+# Every deploy rebuilds the hub dashboard. Build the Dockerfile's web stage first so a
+# TypeScript/Next.js failure aborts immediately, before the Go build or any container
+# swap; the main image build then reuses these cached layers.
+log "building web/hub dashboard from $src/web/hub (fail-fast)"
+docker build --target web -f "$src/Dockerfile" "$src"
+
 old_slot="$(detect_active_slot)"
 if [[ $old_slot == "blue" ]]; then
 	next_slot="green"

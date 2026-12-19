@@ -272,6 +272,14 @@ func synthesizeFileAuths(ctx *SynthesisContext, fullPath string, data []byte) ([
 			a.Attributes["base_url"] = kimiauth.ResolveKimiAPIBaseURL(resolvedDomain)
 		}
 	}
+	if provider == "google-ai-ultra" {
+		a.Attributes["auth_kind"] = "oauth"
+		if bu, ok := metadata["base_url"].(string); ok && strings.TrimSpace(bu) != "" {
+			a.Attributes["base_url"] = strings.TrimSpace(bu)
+		} else if strings.TrimSpace(a.Attributes["base_url"]) == "" {
+			a.Attributes["base_url"] = "https://generativelanguage.googleapis.com"
+		}
+	}
 	// For codex auth files, extract plan_type from metadata or JWT id_token.
 	if provider == "codex" {
 		if ptRaw, ok := metadata["plan_type"].(string); ok && strings.TrimSpace(ptRaw) != "" {

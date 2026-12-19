@@ -111,9 +111,40 @@ func parseQuotaWindows(provider string, quota QuotaState) (long, short quotaWind
 		return claudeQuotaWindow(quota.Signals, "7d", claudeWeeklyWindow), claudeQuotaWindow(quota.Signals, "5h", claudeFiveHourWindow)
 	case "codex":
 		return codexQuotaWindows(quota.Signals, quota.ObservedAt)
+	case "google-ai-ultra":
+		return quotaWindow{}, googleAIUltraQuotaWindow(quota.Signals)
 	default:
 		return quotaWindow{}, quotaWindow{}
 	}
+}
+
+// googleAIUltraQuotaWindow maps the monthly plan allowance: the upstream reports the
+// remaining percentage; the dashboard shows used percent.
+func googleAIUltraQuotaWindow(signals map[string]string) quotaWindow {
+	remaining, hasRemaining := quotaSignalFloat(signals, "X-Google-Ai-Ultra-Remaining-Percentage")
+	reset, hasReset := quotaSignalTime(signals, "X-Google-Ai-Ultra-Reset-Time")
+	if !hasRemaining && !hasReset {
+		return quotaWindow{}
+	}
+	window := quotaWindow{
+		name:   "monthly",
+		known:  true,
+		reset:  reset,
+		length: 30 * 24 * time.Hour,
+	}
+	if hasRemaining {
+		if remaining < 0 {
+			remaining = 0
+		}
+		if remaining > 100 {
+			remaining = 100
+		}
+		used := 100 - remaining
+		window.usedPercent = used
+		window.hasUsed = true
+		window.usedUp = remaining <= 0
+	}
+	return window
 }
 
 func claudeQuotaWindow(signals map[string]string, label string, length time.Duration) quotaWindow {

@@ -140,6 +140,11 @@ func parseVercelGatewayModels(raw []byte, ownedBy string) ([]*ModelInfo, error) 
 			ContextWindow int      `json:"context_window"`
 			MaxTokens     int      `json:"max_tokens"`
 			Tags          []string `json:"tags"`
+			Pricing       *struct {
+				Input          string `json:"input"`
+				Output         string `json:"output"`
+				InputCacheRead string `json:"input_cache_read"`
+			} `json:"pricing"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -191,6 +196,16 @@ func parseVercelGatewayModels(raw []byte, ownedBy string) ([]*ModelInfo, error) 
 			MaxContextLength:    item.ContextWindow,
 			MaxCompletionTokens: item.MaxTokens,
 			Thinking:            modelconfig.NormalizeThinkingSupport(&registry.ThinkingSupport{Levels: []string{"low", "medium", "high"}}),
+		}
+		if item.Pricing != nil && (strings.TrimSpace(item.Pricing.Input) != "" || strings.TrimSpace(item.Pricing.Output) != "") {
+			info.DiscoveryMetadata = &registry.OpenAIDiscoveryMetadata{
+				DisplayName: display,
+				Pricing: &registry.OpenAIDiscoveryPricing{
+					Prompt:         strings.TrimSpace(item.Pricing.Input),
+					Completion:     strings.TrimSpace(item.Pricing.Output),
+					InputCacheRead: strings.TrimSpace(item.Pricing.InputCacheRead),
+				},
+			}
 		}
 		out = append(out, info)
 	}

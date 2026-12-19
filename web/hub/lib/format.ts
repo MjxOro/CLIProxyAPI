@@ -1,6 +1,7 @@
-/** Compact count: 1.2k, 3.4M, 1.0B. */
+/** Compact count: 1.2k, 3.4M, 1.0B. Negative and non-finite values render as 0. */
 export function compact(n: number | null | undefined): string {
-  const v = Number(n || 0);
+  const raw = Number(n);
+  const v = Number.isFinite(raw) && raw > 0 ? raw : 0;
   if (v >= 1e9) return `${(v / 1e9).toFixed(1)}B`;
   if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
   if (v >= 1e3) return `${(v / 1e3).toFixed(1)}k`;

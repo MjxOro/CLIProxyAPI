@@ -17,6 +17,10 @@ worktree="$state_dir/worktree"
 lock_file="$state_dir/deploy.lock"
 last_ok_file="$state_dir/last-deployed-sha"
 last_fail_file="$state_dir/last-failed-sha"
+fail_stamp_file="$state_dir/last-failed-at"
+# A failed deploy is retried after this cooldown instead of being skipped forever:
+# transient failures (network, busy host, flaky build) must not strand a commit.
+fail_retry_seconds="${HUB_AUTO_DEPLOY_RETRY_SECONDS:-900}"
 
 branch=""
 force=0
@@ -71,8 +75,14 @@ if ((force == 0)) && [[ $remote_sha == "$last_ok" ]]; then
 	exit 0
 fi
 if ((force == 0 && from_ci == 0)) && [[ $remote_sha == "$last_fail" ]]; then
-	log "origin/$branch ($remote_sha) previously failed deploy; waiting for a newer commit (or run with --force)"
-	exit 0
+	now="$(date +%s)"
+	failed_at=""
+	[[ -f $fail_stamp_file ]] && failed_at="$(tr -d '[:space:]' <"$fail_stamp_file")"
+	if [[ $failed_at =~ ^[0-9]+$ ]] && ((now - failed_at < fail_retry_seconds)); then
+		log "origin/$branch ($remote_sha) failed deploy ${failed_at:+$((now - failed_at))s ago}; retrying after ${fail_retry_seconds}s"
+		exit 0
+	fi
+	log "retrying previously failed deploy of origin/$branch ($remote_sha)"
 fi
 
 log "updating deploy worktree to origin/$branch ($remote_sha)"
@@ -89,10 +99,11 @@ fi
 
 if HUB_SOURCE_DIR="$worktree" "$here/deploy.sh"; then
 	printf '%s\n' "$remote_sha" >"$last_ok_file"
-	rm -f "$last_fail_file"
+	rm -f "$last_fail_file" "$fail_stamp_file"
 	log "deployed origin/$branch at $remote_sha"
 else
 	printf '%s\n' "$remote_sha" >"$last_fail_file"
-	log "deploy failed for origin/$branch at $remote_sha; previous container remains active"
+	date +%s >"$fail_stamp_file"
+	log "deploy failed for origin/$branch at $remote_sha; previous container remains active; retrying after ${fail_retry_seconds}s"
 	exit 1
 fi

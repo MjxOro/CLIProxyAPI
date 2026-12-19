@@ -162,6 +162,41 @@ func TestApplyOAuthModelAlias_Meta(t *testing.T) {
 	}
 }
 
+func TestApplyOAuthModelAlias_GoogleAIUltraAliasesRenameWithDisplayMetadata(t *testing.T) {
+	cfg := &config.Config{
+		OAuthModelAlias: map[string][]config.OAuthModelAlias{
+			"google-ai-ultra": {
+				{Name: "gemini-4-neon", Alias: "gemini-ultra-omp/neon", DisplayName: "Gemini 4 Neon (AI Ultra via OMP)", ForceMapping: true},
+			},
+		},
+	}
+	models := registry.GetGoogleAIUltraModels()
+	out := applyOAuthModelAlias(cfg, "google-ai-ultra", "oauth", models)
+	byID := make(map[string]*ModelInfo, len(out))
+	for _, m := range out {
+		byID[m.ID] = m
+	}
+	if _, exists := byID["gemini-4-neon"]; exists {
+		t.Fatalf("unaliased gemini-4-neon should be replaced, got %d models", len(out))
+	}
+	neon, ok := byID["gemini-ultra-omp/neon"]
+	if !ok {
+		t.Fatalf("gemini-ultra-omp/neon missing: %d models", len(out))
+	}
+	if neon.DisplayName != "Gemini 4 Neon (AI Ultra via OMP)" {
+		t.Fatalf("display name = %q", neon.DisplayName)
+	}
+	if neon.DiscoveryMetadata == nil || neon.DiscoveryMetadata.DisplayName != neon.DisplayName {
+		t.Fatalf("discovery metadata display name not updated: %+v", neon.DiscoveryMetadata)
+	}
+	if neon.DiscoveryMetadata == nil || len(neon.DiscoveryMetadata.SupportedReasoningLevels) != 4 {
+		t.Fatalf("reasoning levels lost on alias: %+v", neon.DiscoveryMetadata)
+	}
+	if neon.MetadataModelID != "gemini-4-neon" {
+		t.Fatalf("MetadataModelID = %q, want upstream id", neon.MetadataModelID)
+	}
+}
+
 func TestApplyOAuthModelAlias_PluginProvider(t *testing.T) {
 	cfg := &config.Config{
 		OAuthModelAlias: map[string][]config.OAuthModelAlias{

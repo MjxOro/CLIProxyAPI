@@ -71,6 +71,17 @@ CREATE TABLE IF NOT EXISTS quota_snapshots (
 	observed_at INTEGER NOT NULL,
 	state       TEXT    NOT NULL
 );
+CREATE TABLE IF NOT EXISTS model_totals (
+	auth_id            TEXT    NOT NULL,
+	model              TEXT    NOT NULL,
+	requests           INTEGER NOT NULL DEFAULT 0,
+	failures           INTEGER NOT NULL DEFAULT 0,
+	input_tokens       INTEGER NOT NULL DEFAULT 0,
+	output_tokens      INTEGER NOT NULL DEFAULT 0,
+	cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+	cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (auth_id, model)
+);
 CREATE TABLE IF NOT EXISTS meta (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
@@ -104,6 +115,10 @@ func (t *Tracker) Open(path, legacyJSON string) error {
 	if _, errSchema := db.Exec(schema); errSchema != nil {
 		closeDB(db)
 		return fmt.Errorf("create tables in %s: %w", path, errSchema)
+	}
+	if errBackfill := backfillModelTotals(db); errBackfill != nil {
+		closeDB(db)
+		return fmt.Errorf("backfill model totals in %s: %w", path, errBackfill)
 	}
 	if legacyJSON != "" {
 		if errImport := importLegacy(db, legacyJSON); errImport != nil {
@@ -237,6 +252,8 @@ func mergePending(older, newer pending) pending {
 
 type totalsKey struct{ kind, id string }
 
+type modelKey struct{ authID, model string }
+
 func writeBatch(db *sql.DB, batch pending) (errTx error) {
 	tx, errBegin := db.Begin()
 	if errBegin != nil {
@@ -271,16 +288,40 @@ func writeBatch(db *sql.DB, batch pending) (errTx error) {
 			usage.LastRequestAt = ev.at
 		}
 	}
+	modelTotals := map[modelKey]*ModelUsage{}
+	addModelTotal := func(ev event) {
+		if ev.authID == "" {
+			return
+		}
+		key := modelKey{ev.authID, ev.model}
+		usage := modelTotals[key]
+		if usage == nil {
+			usage = &ModelUsage{Model: ev.model}
+			modelTotals[key] = usage
+		}
+		usage.Requests += ev.point.Requests
+		usage.Failures += ev.point.Failures
+		usage.InputTokens += ev.point.InputTokens
+		usage.OutputTokens += ev.point.OutputTokens
+		usage.CacheReadTokens += ev.point.CacheReadTokens
+		usage.CacheWriteTokens += ev.point.CacheWriteTokens
+	}
 	for _, ev := range batch.events {
 		if errInsert := insertEvent(tx, ev); errInsert != nil {
 			return errInsert
 		}
 		addTotal(kindAccount, ev.authID, ev)
 		addTotal(kindMachine, ev.keyID, ev)
+		addModelTotal(ev)
 	}
 	for key, usage := range totals {
 		if errTotals := addTotals(tx, key.kind, key.id, *usage); errTotals != nil {
 			return errTotals
+		}
+	}
+	for key, usage := range modelTotals {
+		if errModel := addModelTotals(tx, key.authID, *usage); errModel != nil {
+			return errModel
 		}
 	}
 	for _, client := range batch.clients {
@@ -320,6 +361,41 @@ func insertEvent(tx execer, ev event) error {
 		millis(ev.at), ev.authID, ev.keyID, ev.provider, ev.model, ev.point.Requests, ev.point.Failures,
 		ev.point.InputTokens, ev.point.OutputTokens, ev.point.CacheReadTokens, ev.point.CacheWriteTokens)
 	return errInsert
+}
+
+func addModelTotals(tx execer, authID string, usage ModelUsage) error {
+	_, errTotals := tx.Exec(`INSERT INTO model_totals (auth_id, model, requests, failures, input_tokens, output_tokens,
+		cache_read_tokens, cache_write_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (auth_id, model) DO UPDATE SET requests = model_totals.requests + excluded.requests,
+			failures = model_totals.failures + excluded.failures,
+			input_tokens = model_totals.input_tokens + excluded.input_tokens,
+			output_tokens = model_totals.output_tokens + excluded.output_tokens,
+			cache_read_tokens = model_totals.cache_read_tokens + excluded.cache_read_tokens,
+			cache_write_tokens = model_totals.cache_write_tokens + excluded.cache_write_tokens`,
+		authID, usage.Model, usage.Requests, usage.Failures, usage.InputTokens, usage.OutputTokens,
+		usage.CacheReadTokens, usage.CacheWriteTokens)
+	return errTotals
+}
+
+// backfillModelTotals fills model_totals from existing usage_events once, so databases
+// created before per-model totals existed show the same model breakdown.
+func backfillModelTotals(db *sql.DB) error {
+	var count int
+	if errQuery := db.QueryRow(`SELECT COUNT(*) FROM meta WHERE key = 'model_totals_backfilled'`).Scan(&count); errQuery != nil {
+		return errQuery
+	}
+	if count > 0 {
+		return nil
+	}
+	if _, errInsert := db.Exec(`INSERT OR IGNORE INTO model_totals (auth_id, model, requests, failures, input_tokens,
+		output_tokens, cache_read_tokens, cache_write_tokens)
+		SELECT auth_id, model, SUM(requests), SUM(failures), SUM(input_tokens), SUM(output_tokens),
+			SUM(cache_read_tokens), SUM(cache_write_tokens)
+		FROM usage_events WHERE auth_id <> '' GROUP BY auth_id, model`); errInsert != nil {
+		return errInsert
+	}
+	_, errMeta := db.Exec(`INSERT OR REPLACE INTO meta (key, value) VALUES ('model_totals_backfilled', ?)`, time.Now().UTC().Format(time.RFC3339))
+	return errMeta
 }
 
 func addTotals(tx execer, kind, id string, usage TokenUsage) error {
@@ -390,6 +466,11 @@ func loadSnapshot(db *sql.DB) (Snapshot, error) {
 		return snapshot, errRows
 	}
 
+	modelsByAuth, errModels := loadModelUsage(db)
+	if errModels != nil {
+		return snapshot, errModels
+	}
+
 	rows, errAccounts := db.Query(`SELECT id, requests, failures, input_tokens, output_tokens, cache_read_tokens,
 		cache_write_tokens, last_request_at FROM usage_totals WHERE kind = 'account'`)
 	if errAccounts != nil {
@@ -405,9 +486,34 @@ func loadSnapshot(db *sql.DB) (Snapshot, error) {
 			return snapshot, errScan
 		}
 		usage.LastRequestAt = fromMillis(lastRequest)
+		usage.Models = modelsByAuth[id]
 		snapshot.Accounts[id] = usage
 	}
-	return snapshot, closeRowsErr(rows)
+	if errRows := closeRowsErr(rows); errRows != nil {
+		return snapshot, errRows
+	}
+	return snapshot, nil
+}
+
+// loadModelUsage reads the all-time per-model totals for every credential.
+func loadModelUsage(db *sql.DB) (map[string][]ModelUsage, error) {
+	rows, errQuery := db.Query(`SELECT auth_id, model, requests, failures, input_tokens, output_tokens,
+		cache_read_tokens, cache_write_tokens FROM model_totals ORDER BY auth_id, model`)
+	if errQuery != nil {
+		return nil, errQuery
+	}
+	byAuth := map[string][]ModelUsage{}
+	for rows.Next() {
+		var authID string
+		var usage ModelUsage
+		if errScan := rows.Scan(&authID, &usage.Model, &usage.Requests, &usage.Failures, &usage.InputTokens,
+			&usage.OutputTokens, &usage.CacheReadTokens, &usage.CacheWriteTokens); errScan != nil {
+			closeRows(rows)
+			return nil, errScan
+		}
+		byAuth[authID] = append(byAuth[authID], usage)
+	}
+	return byAuth, closeRowsErr(rows)
 }
 
 func loadQuotas(db *sql.DB) (map[string]SavedQuota, error) {

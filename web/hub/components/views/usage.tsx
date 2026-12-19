@@ -15,10 +15,10 @@ import { Card, Empty, ErrorNote, PageHeading, SectionTitle, Skeleton, cx } from 
 type Group = "accounts" | "machines";
 type TokenKind = "io" | "cache" | "all";
 
-const TOKEN_KINDS: ReadonlyArray<{ id: TokenKind; label: string; pick: (p: Point) => number }> = [
-  { id: "io", label: "Input + output", pick: (p) => p.input + p.output },
-  { id: "cache", label: "Cache read + write", pick: (p) => p.cacheRead + p.cacheWrite },
-  { id: "all", label: "All tokens", pick: (p) => p.input + p.output + p.cacheRead + p.cacheWrite },
+const TOKEN_KINDS: ReadonlyArray<{ id: TokenKind; label: string; short: string; pick: (p: Point) => number }> = [
+  { id: "io", label: "Input + output", short: "In + out", pick: (p) => p.input + p.output },
+  { id: "cache", label: "Cache read + write", short: "Cache", pick: (p) => p.cacheRead + p.cacheWrite },
+  { id: "all", label: "All tokens", short: "All", pick: (p) => p.input + p.output + p.cacheRead + p.cacheWrite },
 ];
 
 const COLORS = 8;
@@ -60,17 +60,16 @@ function Segmented<T extends string>({
   readonly onChange: (value: T) => void;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex overflow-hidden rounded-lg border border-line bg-surface">
+    <div role="group" aria-label={label} className="inline-flex max-w-full shrink-0 rounded-md border border-line bg-bg p-0.5">
       {options.map((o) => (
         <button
           key={o.id}
           type="button"
-          role="radio"
-          aria-checked={o.id === value}
+          aria-pressed={o.id === value}
           onClick={() => onChange(o.id)}
           className={cx(
-            "min-h-11 min-w-11 border-r border-line px-3 text-sm font-semibold transition-colors duration-200 last:border-r-0",
-            o.id === value ? "bg-accent text-accent-fg" : "text-fg hover:bg-surface-2",
+            "min-h-8 min-w-8 rounded px-2.5 text-[12px] font-medium transition-colors duration-150",
+            o.id === value ? "bg-surface text-fg" : "text-muted hover:text-fg",
           )}
         >
           {o.label}
@@ -167,14 +166,14 @@ function sum(series: Series): Point {
   return t;
 }
 
-const th = "px-3 py-2 text-left text-xs font-semibold uppercase tracking-wider text-muted";
-const num = "px-3 py-2 text-right tabular-nums";
+const th = "px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-muted";
+const num = "tnum px-3 py-2 text-right";
 
 function Tables({ history, range, named, kind }: { readonly history: History; readonly range: Range; readonly named: ReadonlyArray<Named>; readonly kind: (typeof TOKEN_KINDS)[number] }) {
   return (
     <>
-      <SectionTitle>Totals in range</SectionTitle>
-      <div className="overflow-x-auto rounded-xl border border-line bg-surface">
+      <h2 className="mb-2 mt-6 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Totals in range</h2>
+      <div className="overflow-x-auto rounded-lg border border-line bg-surface">
         <table className="w-full min-w-[34rem] border-collapse text-sm">
           <caption className="sr-only">Totals per series for the selected range</caption>
           <thead className="border-b border-line bg-surface-2">
@@ -212,7 +211,7 @@ function Tables({ history, range, named, kind }: { readonly history: History; re
         </table>
       </div>
 
-      <details className="mt-3 rounded-xl border border-line bg-surface">
+      <details className="mt-3 rounded-lg border border-line bg-surface">
         <summary className="flex min-h-11 items-center px-4 text-sm font-semibold">
           Data by {history.granularity === "day" ? "UTC day" : "hour"} ({range})
         </summary>
@@ -273,6 +272,8 @@ function formatCompatSeriesName(id: string, multipleOpenGateway = false): string
       switch (name.toLowerCase()) {
         case "fireworks":
           return `Fireworks AI${suffix}`;
+        case "stencil":
+          return `OMP Pass${suffix}`;
         case "opengateway":
           return multipleOpenGateway && short ? `OpenGateway (${short})` : "OpenGateway";
         case "vercel":
@@ -308,6 +309,7 @@ export function UsageView() {
     if (group === "accounts") {
       for (const a of hub.accounts) names.set(a.id, accountTitle(a));
       for (const k of hub.fireworksKeys) if (k.auth_id) names.set(k.auth_id, `Fireworks AI (${k.hint})`);
+      for (const k of hub.stencilKeys) if (k.auth_id) names.set(k.auth_id, `OMP Pass (${k.hint})`);
       for (const k of hub.vercelKeys) if (k.auth_id) names.set(k.auth_id, `Vercel (${k.hint})`);
       for (const k of hub.metaKeys) if (k.auth_id) names.set(k.auth_id, `Meta (${k.hint})`);
       for (const k of hub.geminiKeys) if (k.auth_id) names.set(k.auth_id, `Gemini (${k.hint})`);
@@ -332,6 +334,7 @@ export function UsageView() {
     hub.accounts,
     hub.machines,
     hub.fireworksKeys,
+    hub.stencilKeys,
     hub.vercelKeys,
     hub.metaKeys,
     hub.geminiKeys,
@@ -340,6 +343,31 @@ export function UsageView() {
 
   const data = history.data;
   const hasActivity = named.some((n) => n.series.points.some((p) => p.requests > 0 || p.input + p.output + p.cacheRead + p.cacheWrite > 0));
+  // Keep the chart readable: top 5 series by requests, everything else folded into "Other".
+  const ranked = useMemo(() => {
+    const score = (n: Named) => n.series.points.reduce((s, p) => s + p.requests, 0);
+    const sorted = [...named].sort((a, b) => score(b) - score(a));
+    if (sorted.length <= 6) return sorted;
+    const top = sorted.slice(0, 5);
+    const rest = sorted.slice(5);
+    const other: Named = {
+      key: "other",
+      name: `Other (${rest.length})`,
+      color: "var(--muted)",
+      series: {
+        id: "other",
+        points: rest[0]!.series.points.map((p, i) => ({
+          requests: rest.reduce((s, n) => s + (n.series.points[i]?.requests ?? 0), 0),
+          failures: rest.reduce((s, n) => s + (n.series.points[i]?.failures ?? 0), 0),
+          input: rest.reduce((s, n) => s + (n.series.points[i]?.input ?? 0), 0),
+          output: rest.reduce((s, n) => s + (n.series.points[i]?.output ?? 0), 0),
+          cacheRead: rest.reduce((s, n) => s + (n.series.points[i]?.cacheRead ?? 0), 0),
+          cacheWrite: rest.reduce((s, n) => s + (n.series.points[i]?.cacheWrite ?? 0), 0),
+        })),
+      },
+    };
+    return [...top, other];
+  }, [named]);
 
   let body;
   if (history.error && isNotFound(history.error)) {
@@ -359,18 +387,18 @@ export function UsageView() {
     body = (
       <>
         <div className="mb-3 flex flex-wrap gap-x-4 gap-y-1" aria-label="Legend">
-          {named.map((n) => (
-            <span key={n.key} className="flex min-w-0 items-center gap-1.5 text-sm">
-              <span aria-hidden className="size-3 shrink-0 rounded-sm" style={{ background: n.color }} />
-              <span className="break-all">{n.name}</span>
+          {ranked.map((n) => (
+            <span key={n.key} className="flex min-w-0 items-center gap-1.5 text-[12px]">
+              <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: n.color }} />
+              <span className="truncate">{n.name}</span>
             </span>
           ))}
         </div>
-        <div className="grid gap-3">
-          <StackedChart title="Requests" unit="requests" history={data} range={range} named={named} pick={(p) => p.requests} />
-          <StackedChart title={`Tokens (${kind.label.toLowerCase()})`} unit="tokens" history={data} range={range} named={named} pick={kind.pick} />
+        <div className="grid gap-3 2xl:grid-cols-2">
+          <StackedChart title="Requests" unit="requests" history={data} range={range} named={ranked} pick={(p) => p.requests} />
+          <StackedChart title={`Tokens (${kind.label.toLowerCase()})`} unit="tokens" history={data} range={range} named={ranked} pick={kind.pick} />
         </div>
-        <Tables history={data} range={range} named={named} kind={kind} />
+        <Tables history={data} range={range} named={ranked} kind={kind} />
       </>
     );
   }
@@ -378,7 +406,7 @@ export function UsageView() {
   return (
     <>
       <PageHeading title="Usage" />
-      <div className="mb-2 flex flex-wrap items-center gap-3">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
         <Segmented label="Range" value={range} options={RANGES.map((r) => ({ id: r, label: r }))} onChange={setRange} />
         <Segmented<Group>
           label="Group by"
@@ -389,13 +417,8 @@ export function UsageView() {
           ]}
           onChange={setGroup}
         />
-        <Segmented<TokenKind> label="Token kind" value={kindId} options={TOKEN_KINDS.map((k) => ({ id: k.id, label: k.label }))} onChange={setKindId} />
+        <Segmented<TokenKind> label="Token kind" value={kindId} options={TOKEN_KINDS.map((k) => ({ id: k.id, label: k.short }))} onChange={setKindId} />
       </div>
-      <p className="mb-4 text-xs text-muted">
-        {data?.granularity === "day"
-          ? "Daily buckets; days are UTC days."
-          : "Hourly buckets, shown in your local time."}
-      </p>
       {body}
     </>
   );

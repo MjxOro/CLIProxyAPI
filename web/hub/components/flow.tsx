@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import * as Result from "effect/Result";
 import { errorMessage, run } from "@/lib/api/client";
 import { cancelSession, pollStatus, startAuth, submitCallback, submitCode, type AuthUrl } from "@/lib/api/oauth";
-import { providerLabel } from "@/lib/domain";
+import { FLOW_COPY, providerLabel } from "@/lib/domain";
 import { useHub } from "@/lib/hub-context";
 import { Button, Card, CopyButton, ErrorNote, Input, LinkButton, toneText } from "./ui";
 
@@ -53,11 +53,17 @@ export function FlowPanel() {
   return target ? <Flow key={target.id} target={target} close={close} /> : null;
 }
 
-type Tone = "muted" | "ok" | "bad";
+type Tone = "muted" | "ok" | "warn" | "bad";
 
 function Flow({ target, close }: { readonly target: Target; readonly close: () => void }) {
   const { hub } = useHub();
   const refresh = hub.refresh;
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    headingRef.current?.focus({ preventScroll: true });
+    headingRef.current?.scrollIntoView({ block: "start" });
+  }, [target.id]);
+  const copy = FLOW_COPY[target.provider];
   const [started, setStarted] = useState<AuthUrl | undefined>(undefined);
   const [fatal, setFatal] = useState("");
   const [status, setStatus] = useState<{ text: string; tone: Tone }>({ text: "Waiting for you to sign in…", tone: "muted" });
@@ -89,7 +95,12 @@ function Flow({ target, close }: { readonly target: Target; readonly close: () =
       if (Result.isSuccess(result)) {
         const { status: s, error, adoption_error, verification_error } = result.success;
         if (s === "ok") {
-          setStatus({ text: `Signed in. ${adoption_error || verification_error || "The account is active."}`, tone: "ok" });
+          const warning = adoption_error || verification_error;
+          setStatus(
+            warning
+              ? { text: `Signed in, but: ${warning}`, tone: "warn" }
+              : { text: "Signed in. The account is active.", tone: "ok" },
+          );
           setFinished(true);
           refresh();
           return;
@@ -134,8 +145,10 @@ function Flow({ target, close }: { readonly target: Target; readonly close: () =
   const tone = status.tone === "muted" ? "text-muted" : toneText(status.tone);
 
   return (
-    <Card className="mb-4 border-info">
-      <h2 className="font-semibold">{target.name ? `Sign in again: ${target.title ?? target.name}` : `Add ${label}`}</h2>
+    <Card className="mb-4 scroll-mt-16 border-info">
+      <h2 ref={headingRef} tabIndex={-1} className="font-semibold outline-none">
+        {target.name ? `Sign in again: ${target.title ?? target.name}` : `Add ${label}`}
+      </h2>
       {fatal ? (
         <div className="mt-2 grid gap-3">
           <ErrorNote>{fatal}</ErrorNote>
@@ -144,10 +157,15 @@ function Flow({ target, close }: { readonly target: Target; readonly close: () =
           </div>
         </div>
       ) : !started ? (
-        <p className="mt-2 text-sm text-muted">Starting sign-in…</p>
+        <p role="status" className="mt-2 text-sm text-muted">
+          Starting sign-in…
+        </p>
       ) : (
         <div className="mt-2 grid gap-3 text-sm">
-          <p>1. Open the sign-in page{target.name ? " and choose the same account." : " and approve access."}</p>
+          <p>
+            1. Open the sign-in page{target.name ? " and choose the same account." : " and approve access."}
+            {copy ? ` ${copy.accountHint}` : ""}
+          </p>
           <div className="flex flex-wrap gap-2">
             <LinkButton variant="primary" href={started.url} target="_blank" rel="noopener noreferrer">
               <ExternalLink aria-hidden className="size-4" />
@@ -165,7 +183,7 @@ function Flow({ target, close }: { readonly target: Target; readonly close: () =
           ) : (
             <>
               <p>
-                {target.provider === "agy"
+                {copy?.codeOnPage
                   ? "2. After approving, Google shows an authorization code. Copy it and paste it here."
                   : "2. After approving, the browser tries to open a localhost address and fails. That is expected: copy the full address from the address bar and paste it here."}
               </p>
@@ -177,11 +195,11 @@ function Flow({ target, close }: { readonly target: Target; readonly close: () =
                 }}
               >
                 <Input
-                  label={target.provider === "agy" ? "Authorization code" : "Callback URL"}
-                  type={target.provider === "agy" ? "text" : "url"}
+                  label={copy?.codeOnPage ? "Authorization code" : "Callback URL"}
+                  type={copy?.codeOnPage ? "text" : "url"}
                   value={redirect}
                   onChange={(e) => setRedirect(e.target.value)}
-                  placeholder={target.provider === "agy" ? "4/0A…" : "http://localhost:…/callback?code=…"}
+                  placeholder={copy?.codeOnPage ? "4/0A…" : "http://localhost:…/callback?code=…"}
                   autoComplete="off"
                   autoCapitalize="none"
                   spellCheck={false}
@@ -196,7 +214,9 @@ function Flow({ target, close }: { readonly target: Target; readonly close: () =
             {status.text}
           </p>
           <div>
-            <Button onClick={() => void cancel()}>{finished ? "Close" : "Cancel"}</Button>
+            <Button variant={finished ? "primary" : "secondary"} onClick={() => void cancel()}>
+              {finished ? "Done" : "Cancel"}
+            </Button>
           </div>
         </div>
       )}

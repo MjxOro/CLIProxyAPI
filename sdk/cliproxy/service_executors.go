@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	googleaiauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/googleai"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/pluginhost"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
@@ -213,6 +214,7 @@ func baselineExecutorAuths() []*coreauth.Auth {
 		"claude",
 		constant.Gemini,
 		constant.GeminiInteractions,
+		googleaiauth.ProviderID,
 		"vertex",
 		"aistudio",
 		"antigravity",
@@ -222,6 +224,7 @@ func baselineExecutorAuths() []*coreauth.Auth {
 		"xai",
 		"devin",
 		"meta",
+		"stencil",
 		"openai-compatibility",
 	}
 	auths := make([]*coreauth.Auth, 0, len(providers))
@@ -284,6 +287,17 @@ func (s *Service) registerExecutorForAuth(a *coreauth.Auth, forceReplace bool) {
 	if a.Disabled {
 		return
 	}
+	if isStencilProviderName(a.Provider) || isStencilProviderName(a.Label) || (a.Attributes != nil && isStencilProviderName(a.Attributes["compat_name"])) {
+		providerKey := strings.ToLower(strings.TrimSpace(a.Provider))
+		if providerKey == "" {
+			providerKey = "stencil"
+		}
+		if compatKey, _, ok := openAICompatInfoFromAuth(a); ok && compatKey != "" {
+			providerKey = compatKey
+		}
+		s.registerStencilProviderExecutor(providerKey, a, cfg, forceReplace)
+		return
+	}
 	if compatProviderKey, _, isCompat := openAICompatInfoFromAuth(a); isCompat {
 		if compatProviderKey == "" {
 			compatProviderKey = strings.ToLower(strings.TrimSpace(a.Provider))
@@ -299,6 +313,8 @@ func (s *Service) registerExecutorForAuth(a *coreauth.Auth, forceReplace bool) {
 		s.coreManager.RegisterExecutor(executor.NewGeminiExecutor(cfg))
 	case constant.GeminiInteractions:
 		s.coreManager.RegisterExecutor(executor.NewGeminiInteractionsExecutor(cfg))
+	case googleaiauth.ProviderID:
+		s.coreManager.RegisterExecutor(executor.NewGeminiUltraExecutor(cfg))
 	case "vertex":
 		s.coreManager.RegisterExecutor(executor.NewGeminiVertexExecutor(cfg))
 	case "aistudio":
@@ -357,6 +373,25 @@ func (s *Service) registerExecutorForAuth(a *coreauth.Auth, forceReplace bool) {
 // wrapping it so plugin AuthProvider refresh remains available.
 // When respectNonOwned is true, an existing non-owned executor is preserved unless it is a
 // bare OpenAI-compat executor that should be upgraded to the plugin-refresh wrapper.
+func (s *Service) registerStencilProviderExecutor(providerKey string, auth *coreauth.Auth, cfg *config.Config, forceReplace bool) {
+	if s == nil || s.coreManager == nil {
+		return
+	}
+	providerKey = strings.ToLower(strings.TrimSpace(providerKey))
+	if providerKey == "" {
+		providerKey = "stencil"
+	}
+	stencilExecutor := executor.NewStencilExecutor(providerKey, cfg)
+	if !forceReplace {
+		if existingExecutor, hasExecutor := s.coreManager.Executor(providerKey); hasExecutor {
+			if existingStencil, ok := existingExecutor.(*executor.StencilExecutor); ok && existingStencil.UsesConfig(cfg) {
+				return
+			}
+		}
+	}
+	s.coreManager.RegisterExecutor(stencilExecutor)
+}
+
 func (s *Service) registerOpenAICompatProviderExecutor(providerKey string, auth *coreauth.Auth, cfg *config.Config, forceReplace bool, respectNonOwned bool) {
 	if s == nil || s.coreManager == nil {
 		return

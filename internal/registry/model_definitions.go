@@ -50,6 +50,58 @@ func GetGeminiModels() []*ModelInfo {
 	return cloneModelInfos(getModels().Gemini)
 }
 
+// GetGoogleAIUltraModels returns the five models Google serves on the Google AI Ultra
+// plan's per-user-quota endpoint. Ids go on the wire as-is; display names carry the
+// "Gemini" brand the plan's picker shows.
+func GetGoogleAIUltraModels() []*ModelInfo {
+	defs := []struct {
+		id      string
+		name    string
+		levels  []string
+		input   []string
+		created int64
+	}{
+		{"gemini-helium", "Gemini Helium", []string{"minimal", "low", "medium", "high", "xhigh"}, []string{"text", "image"}, 1799280000},
+		{"gemini-4-hydrogen", "Gemini 4 Hydrogen", []string{"low", "medium", "high", "xhigh"}, []string{"text", "image"}, 1799280000},
+		{"gemini-4-neon", "Gemini 4 Neon", []string{"low", "medium", "high", "xhigh"}, []string{"text", "image"}, 1799280000},
+		{"gemini-4-carbon", "Gemini 4 Carbon", []string{"low", "medium", "high"}, []string{"text", "image"}, 1799280000},
+		{"gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", []string{"minimal", "low", "medium", "high"}, []string{"text", "image"}, 1779235200},
+	}
+	out := make([]*ModelInfo, 0, len(defs))
+	for _, d := range defs {
+		out = append(out, &ModelInfo{
+			ID:                  d.id,
+			Object:              "model",
+			Created:             d.created,
+			OwnedBy:             "google",
+			Type:                "google-ai-ultra",
+			DisplayName:         d.name,
+			Name:                "models/" + d.id,
+			Version:             d.id,
+			ContextLength:       1048576,
+			MaxCompletionTokens: 65536,
+			Thinking: &ThinkingSupport{
+				Min:            128,
+				Max:            32768,
+				DynamicAllowed: true,
+				Levels:         append([]string(nil), d.levels...),
+			},
+			SupportedGenerationMethods: []string{"createPerUserQuota"},
+			SupportedInputModalities:   append([]string(nil), d.input...),
+			SupportedOutputModalities:  []string{"text"},
+			DiscoveryMetadata: &OpenAIDiscoveryMetadata{
+				DisplayName:              d.name,
+				ContextWindow:            1048576,
+				MaxOutputTokens:          65536,
+				InputModalities:          append([]string(nil), d.input...),
+				SupportedReasoningLevels: append([]string(nil), d.levels...),
+				DefaultReasoningLevel:    "medium",
+			},
+		})
+	}
+	return out
+}
+
 // GetGeminiVertexModels returns Gemini model definitions for Vertex AI.
 func GetGeminiVertexModels() []*ModelInfo {
 	return cloneModelInfos(getModels().Vertex)
@@ -533,6 +585,8 @@ func GetStaticModelDefinitionsByChannel(channel string) []*ModelInfo {
 		return GetGeminiModels()
 	case "gemini-interactions":
 		return GetGeminiModels()
+	case "google-ai-ultra":
+		return GetGoogleAIUltraModels()
 	case "vertex":
 		return GetGeminiVertexModels()
 	case "aistudio":
@@ -595,6 +649,7 @@ func LookupStaticModelInfo(modelID string) *ModelInfo {
 	allModels := [][]*ModelInfo{
 		data.Claude,
 		data.Gemini,
+		GetGoogleAIUltraModels(),
 		data.Vertex,
 		data.AIStudio,
 		data.CodexPro,

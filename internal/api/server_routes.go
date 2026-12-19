@@ -111,6 +111,7 @@ func (s *Server) setupRoutes() {
 		v1.POST("/live", s.codexLiveHandler.Handle)
 		v1.GET("/live/:call_id", s.codexLiveHandler.HandleSideband)
 		s.registerAgyRoutes(v1)
+		s.registerStencilRoutes(v1)
 	}
 
 	realtimeAuth := realtimeAuthMiddleware(s.accessManager, s.codexLiveHandler)
@@ -165,6 +166,7 @@ func (s *Server) setupRoutes() {
 			"endpoints": []string{
 				"POST /v1/chat/completions",
 				"POST /v1/completions",
+				"GET|POST /v1/spotlight",
 				"GET /v1/models",
 			},
 		})

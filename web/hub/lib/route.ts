@@ -1,11 +1,16 @@
 import { useSyncExternalStore } from "react";
 
-export const ROUTES = ["overview", "usage", "subscriptions", "agents", "keys", "rejected"] as const;
+export const ROUTES = ["overview", "usage", "subscriptions", "keys", "rejected"] as const;
 export type Route = (typeof ROUTES)[number];
+
+const ALIASES: Readonly<Record<string, Route>> = {
+  gemini: "subscriptions",
+  agents: "subscriptions",
+};
 
 const parse = (): Route => {
   const raw = window.location.hash.replace(/^#/, "");
-  const hash = raw === "gemini" ? "subscriptions" : raw;
+  const hash = ALIASES[raw] ?? raw;
   return (ROUTES as ReadonlyArray<string>).includes(hash) ? (hash as Route) : "overview";
 };
 

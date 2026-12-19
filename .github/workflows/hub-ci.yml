@@ -54,6 +54,9 @@ jobs:
         run: |
           bash -n deploy/hub/deploy.sh
           bash -n deploy/hub/auto-deploy.sh
+          bash -n deploy/hub/verify-web-build.sh
+      - name: Verify deploy rebuilds web/hub and fails fast
+        run: bash deploy/hub/verify-web-build.sh
 
   hub-web:
     runs-on: ubuntu-latest
@@ -62,8 +65,10 @@ jobs:
         uses: actions/checkout@v4
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
-      - name: Build hub dashboard
+      - name: Test and build hub dashboard
         working-directory: web/hub
         run: |
           bun install --frozen-lockfile
+          bun test lib/pricing.test.ts lib/pricing.oracle.test.ts
+          bun run typecheck
           bun run build

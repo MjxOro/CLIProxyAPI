@@ -2,6 +2,26 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { list, opt, request } from "./client";
 
+export const ModelPricingSchema = Schema.Struct({
+  input: opt(Schema.Number),
+  output: opt(Schema.Number),
+  cache_read: opt(Schema.Number),
+  cache_write: opt(Schema.Number),
+});
+export type ModelPricing = Schema.Schema.Type<typeof ModelPricingSchema>;
+
+export const ModelUsageSchema = Schema.Struct({
+  model: Schema.String,
+  requests: opt(Schema.Number),
+  failures: opt(Schema.Number),
+  input_tokens: opt(Schema.Number),
+  output_tokens: opt(Schema.Number),
+  cache_read_tokens: opt(Schema.Number),
+  cache_write_tokens: opt(Schema.Number),
+  pricing: opt(ModelPricingSchema),
+});
+export type ModelUsage = Schema.Schema.Type<typeof ModelUsageSchema>;
+
 export const UsageSchema = Schema.Struct({
   requests: opt(Schema.Number),
   failures: opt(Schema.Number),
@@ -10,6 +30,7 @@ export const UsageSchema = Schema.Struct({
   cache_read_tokens: opt(Schema.Number),
   cache_write_tokens: opt(Schema.Number),
   last_request_at: opt(Schema.String),
+  models: list(ModelUsageSchema),
 });
 export type Usage = Schema.Schema.Type<typeof UsageSchema>;
 
@@ -93,6 +114,15 @@ export const FireworksKeySchema = Schema.Struct({
 });
 export type FireworksKey = Schema.Schema.Type<typeof FireworksKeySchema>;
 
+export const StencilKeySchema = Schema.Struct({
+  id: Schema.String,
+  hint: Schema.String,
+  base_url: opt(Schema.String),
+  auth_id: opt(Schema.String),
+  token_usage: opt(UsageSchema),
+});
+export type StencilKey = Schema.Schema.Type<typeof StencilKeySchema>;
+
 export const CompatProviderSchema = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -119,6 +149,7 @@ const HubSchema = Schema.Struct({
   meta_keys: list(MetaKeySchema),
   vercel_keys: list(VercelKeySchema),
   fireworks_keys: list(FireworksKeySchema),
+  stencil_keys: list(StencilKeySchema),
   compat_providers: list(CompatProviderSchema),
   totals: opt(UsageSchema),
   rejected: list(RejectedSchema),
@@ -132,6 +163,7 @@ export interface Hub {
   readonly metaKeys: ReadonlyArray<MetaKey>;
   readonly vercelKeys: ReadonlyArray<VercelKey>;
   readonly fireworksKeys: ReadonlyArray<FireworksKey>;
+  readonly stencilKeys: ReadonlyArray<StencilKey>;
   readonly compatProviders: ReadonlyArray<CompatProvider>;
   readonly totals: Usage | undefined;
   readonly rejected: ReadonlyArray<Rejected>;
@@ -147,6 +179,7 @@ export const fetchHub = request("GET", "/observability/hub", HubSchema).pipe(
       metaKeys: hub.meta_keys ?? [],
       vercelKeys: hub.vercel_keys ?? [],
       fireworksKeys: hub.fireworks_keys ?? [],
+      stencilKeys: hub.stencil_keys ?? [],
       compatProviders: hub.compat_providers ?? [],
       totals: hub.totals ?? undefined,
       rejected: hub.rejected ?? [],

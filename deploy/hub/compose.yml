@@ -31,6 +31,8 @@ x-cliproxy-backend: &cliproxy-backend
     TZ: ${TZ:-UTC}
     HOME: /data
     MANAGEMENT_GATE_SECRET: ${MANAGEMENT_GATE_SECRET:?set MANAGEMENT_GATE_SECRET in .env}
+    # OMP desktop OAuth client secret for the Google AI Ultra plan sign-in/refresh.
+    CLIPROXY_GOOGLE_AI_ULTRA_CLIENT_SECRET: ${CLIPROXY_GOOGLE_AI_ULTRA_CLIENT_SECRET:-}
     # On SIGTERM, /healthz returns 503 for 3s so probes stop dialing, then HTTP shuts down gracefully.
     CLIPROXY_SHUTDOWN_DRAIN_MS: "3000"
   stop_grace_period: 60s

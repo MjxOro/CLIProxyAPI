@@ -48,11 +48,13 @@ type OpenAIDiscoveryPricing struct {
 // OpenAIDiscoveryMetadata holds optional standard discovery fields emitted on
 // /v1/models for dynamically synced catalogs (e.g. OpenGateway).
 type OpenAIDiscoveryMetadata struct {
-	DisplayName     string                  `json:"display_name,omitempty"`
-	ContextWindow   int                     `json:"context_window,omitempty"`
-	MaxOutputTokens int                     `json:"max_output_tokens,omitempty"`
-	InputModalities []string                `json:"input_modalities,omitempty"`
-	Pricing         *OpenAIDiscoveryPricing `json:"pricing,omitempty"`
+	DisplayName              string                  `json:"display_name,omitempty"`
+	ContextWindow            int                     `json:"context_window,omitempty"`
+	MaxOutputTokens          int                     `json:"max_output_tokens,omitempty"`
+	InputModalities          []string                `json:"input_modalities,omitempty"`
+	SupportedReasoningLevels []string                `json:"supported_reasoning_levels,omitempty"`
+	DefaultReasoningLevel    string                  `json:"default_reasoning_level,omitempty"`
+	Pricing                  *OpenAIDiscoveryPricing `json:"pricing,omitempty"`
 }
 
 // ModelInfo represents information about an available model
@@ -872,6 +874,11 @@ func CloneOpenAIDiscoveryMetadata(meta *OpenAIDiscoveryMetadata) *OpenAIDiscover
 		copyMeta.InputModalities = append([]string(nil), meta.InputModalities...)
 	} else {
 		copyMeta.InputModalities = nil
+	}
+	if len(meta.SupportedReasoningLevels) > 0 {
+		copyMeta.SupportedReasoningLevels = append([]string(nil), meta.SupportedReasoningLevels...)
+	} else {
+		copyMeta.SupportedReasoningLevels = nil
 	}
 	if meta.Pricing != nil {
 		copyPricing := *meta.Pricing
@@ -2047,6 +2054,22 @@ func (r *ModelRegistry) GetModelInfo(modelID, provider string) *ModelInfo {
 	return nil
 }
 
+// normalizedReasoningLevels trims entries and drops blanks from an advertised reasoning ladder.
+func normalizedReasoningLevels(levels []string) []string {
+	if len(levels) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(levels))
+	for _, level := range levels {
+		trimmed := strings.TrimSpace(level)
+		if trimmed == "" {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
 // convertModelToMap converts ModelInfo to the appropriate format for different handler types
 func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string) map[string]any {
 	if model == nil {
@@ -2115,10 +2138,18 @@ func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string) 
 					result["pricing"] = pricingMap
 				}
 			}
+			metadata := map[string]any{}
 			if displayName := strings.TrimSpace(dm.DisplayName); displayName != "" {
-				result["metadata"] = map[string]any{
-					"display_name": displayName,
-				}
+				metadata["display_name"] = displayName
+			}
+			if levels := normalizedReasoningLevels(dm.SupportedReasoningLevels); len(levels) > 0 {
+				metadata["supported_reasoning_levels"] = levels
+			}
+			if defaultLevel := strings.TrimSpace(dm.DefaultReasoningLevel); defaultLevel != "" {
+				metadata["default_reasoning_level"] = defaultLevel
+			}
+			if len(metadata) > 0 {
+				result["metadata"] = metadata
 			}
 		}
 		return result

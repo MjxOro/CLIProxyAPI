@@ -1,64 +1,96 @@
 @import "tailwindcss";
 
-/* Colors: slate surfaces with a green action accent (ops dashboard). Light by default, dark via the OS or the toggle.
-   Text pairs are >= 4.5:1 on their surfaces. */
+/* Optical Patchbay: flat architectural surfaces, hairline rules, tabular telemetry.
+   Light default, dark via OS or the explicit toggle. Text pairs >= 4.5:1 on their surfaces. */
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("./fonts/plex-sans.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/plex-mono-400.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("./fonts/plex-mono-500.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("./fonts/plex-mono-600.woff2") format("woff2");
+}
+
 :root {
   color-scheme: light;
-  --bg: #f3f5f8;
+  --bg: #f6f5f1;
   --surface: #ffffff;
-  --surface-2: #eef1f5;
-  --line: #d3dae3;
-  --fg: #0f172a;
-  --muted: #475569;
-  --accent: #15803d;
+  --surface-2: #eceae3;
+  --line: #dedbd2;
+  --line-strong: #c9c5ba;
+  --fg: #14171a;
+  --muted: #5c636a;
+  --accent: #0b6e69;
   --accent-fg: #ffffff;
-  --ok: #15803d;
-  --warn: #a16207;
-  --bad: #b91c1c;
-  --info: #1d4ed8;
-  --bar: #dde3ea;
-  --c1: #2563eb; --c2: #d97706; --c3: #059669; --c4: #db2777;
-  --c5: #7c3aed; --c6: #0891b2; --c7: #dc2626; --c8: #65a30d;
+  --ok: #1a7f5a;
+  --warn: #b45309;
+  --bad: #c81e1e;
+  --info: #0b6e69;
+  --bar: #e4e1d8;
+  --c1: #0b6e69; --c2: #b45309; --c3: #5c636a; --c4: #7c3a8c;
+  --c5: #2563eb; --c6: #a16207; --c7: #c81e1e; --c8: #4d7c0f;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #0b0f14;
-    --surface: #121922;
-    --surface-2: #19222d;
-    --line: #2a3644;
-    --fg: #e6edf3;
-    --muted: #9aa8b8;
-    --accent: #22c55e;
-    --accent-fg: #04210f;
-    --ok: #4ade80;
+    --bg: #0a0e12;
+    --surface: #10161c;
+    --surface-2: #172029;
+    --line: #23303c;
+    --line-strong: #324252;
+    --fg: #ecf0f3;
+    --muted: #8394a4;
+    --accent: #2dd4bf;
+    --accent-fg: #04211e;
+    --ok: #34d399;
     --warn: #fbbf24;
-    --bad: #f87171;
-    --info: #93c5fd;
-    --bar: #263241;
-    --c1: #60a5fa; --c2: #fbbf24; --c3: #34d399; --c4: #f472b6;
-    --c5: #a78bfa; --c6: #22d3ee; --c7: #f87171; --c8: #a3e635;
+    --bad: #fb7185;
+    --info: #2dd4bf;
+    --bar: #1e2a35;
+    --c1: #2dd4bf; --c2: #fbbf24; --c3: #8394a4; --c4: #c084fc;
+    --c5: #60a5fa; --c6: #f97316; --c7: #fb7185; --c8: #a3e635;
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0b0f14;
-  --surface: #121922;
-  --surface-2: #19222d;
-  --line: #2a3644;
-  --fg: #e6edf3;
-  --muted: #9aa8b8;
-  --accent: #22c55e;
-  --accent-fg: #04210f;
-  --ok: #4ade80;
+  --bg: #0a0e12;
+  --surface: #10161c;
+  --surface-2: #172029;
+  --line: #23303c;
+  --line-strong: #324252;
+  --fg: #ecf0f3;
+  --muted: #8394a4;
+  --accent: #2dd4bf;
+  --accent-fg: #04211e;
+  --ok: #34d399;
   --warn: #fbbf24;
-  --bad: #f87171;
-  --info: #93c5fd;
-  --bar: #263241;
-  --c1: #60a5fa; --c2: #fbbf24; --c3: #34d399; --c4: #f472b6;
-  --c5: #a78bfa; --c6: #22d3ee; --c7: #f87171; --c8: #a3e635;
+  --bad: #fb7185;
+  --info: #2dd4bf;
+  --bar: #1e2a35;
+  --c1: #2dd4bf; --c2: #fbbf24; --c3: #8394a4; --c4: #c084fc;
+  --c5: #60a5fa; --c6: #f97316; --c7: #fb7185; --c8: #a3e635;
 }
 
 @theme inline {
@@ -66,6 +98,7 @@
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
   --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
   --color-fg: var(--fg);
   --color-muted: var(--muted);
   --color-accent: var(--accent);
@@ -75,8 +108,8 @@
   --color-bad: var(--bad);
   --color-info: var(--info);
   --color-bar: var(--bar);
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 html {
@@ -89,13 +122,13 @@ body {
   margin: 0;
   min-height: 100dvh;
   font-family: var(--font-sans);
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.5;
+  font-feature-settings: "cv11", "ss01";
 }
 
-/* One visible focus ring for every interactive element. */
 :focus-visible {
-  outline: 2px solid var(--info);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -114,6 +147,13 @@ button:disabled {
 .recharts-wrapper,
 .recharts-surface {
   outline: none;
+}
+
+/* Telemetry numerals line up in columns. */
+.tnum {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
 }
 
 @media (prefers-reduced-motion: reduce) {

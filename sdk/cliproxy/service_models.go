@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	googleaiauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/googleai"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/modelconfig"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
@@ -111,6 +112,9 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 				excluded = entry.ExcludedModels
 			}
 		}
+		models = applyExcludedModels(models, excluded)
+	case googleaiauth.ProviderID:
+		models = registry.GetGoogleAIUltraModels()
 		models = applyExcludedModels(models, excluded)
 	case executor.AgyHostProvider:
 		socket := ""
@@ -269,7 +273,7 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 				if providerKey == "" {
 					providerKey = "openai-compatibility"
 				}
-				forcePrefix := cfg.ForceModelPrefix || (strings.TrimSpace(a.Prefix) != "" && (isVercelGatewayCompat(compat) || isFireworksCompat(compat)))
+				forcePrefix := cfg.ForceModelPrefix || (strings.TrimSpace(a.Prefix) != "" && (isVercelGatewayCompat(compat) || isFireworksCompat(compat) || isStencilCompat(compat)))
 				if len(ms) > 0 {
 					ms = s.appendPluginModels(providerKey, ms, nil)
 					published = s.registerResolvedModelsForAuthFenced(a, fence, providerKey, applyModelPrefixes(ms, a.Prefix, forcePrefix))
@@ -292,7 +296,7 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 					if providerKey == "" {
 						providerKey = "openai-compatibility"
 					}
-					forcePrefix := cfg.ForceModelPrefix || (strings.TrimSpace(a.Prefix) != "" && (isVercelGatewayProviderName(compatName) || isFireworksProviderName(compatName)))
+					forcePrefix := cfg.ForceModelPrefix || (strings.TrimSpace(a.Prefix) != "" && (isVercelGatewayProviderName(compatName) || isFireworksProviderName(compatName) || isStencilProviderName(compatName)))
 					ms := cached.models
 					if len(ms) > 0 {
 						ms = s.appendPluginModels(providerKey, ms, nil)
@@ -917,6 +921,9 @@ func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []
 		if isFireworksCompat(compat) {
 			return fetchFireworksModels(compat)
 		}
+		if isStencilCompat(compat) {
+			return fetchStencilModels(compat)
+		}
 		return nil
 	}
 	return staticModels
@@ -1358,6 +1365,9 @@ func applyOAuthModelAliasEntries(aliases []config.OAuthModelAlias, models []*Mod
 			clone.ExplicitInputModalities = model.ExplicitInputModalities
 			if entry.displayName != "" {
 				clone.DisplayName = entry.displayName
+				if clone.DiscoveryMetadata != nil {
+					clone.DiscoveryMetadata.DisplayName = entry.displayName
+				}
 			}
 			if clone.Name != "" {
 				clone.Name = rewriteModelInfoName(clone.Name, id, mappedID)

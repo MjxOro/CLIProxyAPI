@@ -1,6 +1,6 @@
 "use client";
 
-import { Trash2 } from "lucide-react";
+import { ChevronDown, Plus, Trash2, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import * as Result from "effect/Result";
 import { errorMessage, run } from "@/lib/api/client";
@@ -10,8 +10,7 @@ import { useNow } from "@/lib/hooks/useResource";
 import { useHub, useHubData } from "@/lib/hub-context";
 import { compact, isSet, local, relative } from "@/lib/format";
 import { envBlock, setupScript } from "@/lib/setup-script";
-import { UsageStats } from "../usage-stats";
-import { Button, Card, Code, CopyButton, Empty, ErrorNote, Input, PageHeading, SectionTitle } from "../ui";
+import { Button, Card, Code, CopyButton, Empty, ErrorNote, Input, PageHeading, Panel, StatusDot } from "../ui";
 
 // The key is shown once; keep it across tab switches until the user presses Done.
 let pendingKey: CreatedKey | undefined;
@@ -20,20 +19,42 @@ function KeyResult({ created, onDone }: { readonly created: CreatedKey; readonly
   const base = window.location.origin;
   const script = setupScript(base, created.key);
   const env = envBlock(base, created.key);
+  const [tab, setTab] = useState<"key" | "env" | "cli">("key");
+  const text = tab === "key" ? created.key : tab === "env" ? env : script;
   return (
-    <Card className="mt-4 border-ok">
-      <h2 className="font-semibold text-ok">{created.hint} created</h2>
-      <p className="mt-1 text-sm">Copy what you need now; the key is not shown again.</p>
-      <h3 className="mt-3 text-sm font-semibold">API key</h3>
-      <Code>{created.key}</Code>
-      <CopyButton text={created.key} />
-      <h3 className="mt-4 text-sm font-semibold">Servers and agents (environment)</h3>
-      <Code>{env}</Code>
-      <CopyButton text={env} />
-      <h3 className="mt-4 text-sm font-semibold">Claude Code / Codex on a workstation (macOS or Linux, needs python3)</h3>
-      <Code>{script}</Code>
+    <Card className="mb-4 border-accent/60">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <h2 className="font-medium text-ok">{created.hint} created</h2>
+          <p className="text-[12px] text-muted">Copy it now; the key is not shown again.</p>
+        </div>
+        <Button variant="ghost" onClick={onDone} aria-label="Dismiss">
+          <X aria-hidden className="size-4" />
+        </Button>
+      </div>
+      <div className="mt-3 inline-flex rounded-md border border-line bg-bg p-0.5" role="tablist" aria-label="Key format">
+        {(
+          [
+            ["key", "API key"],
+            ["env", "Env"],
+            ["cli", "Claude Code / Codex setup"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className={`min-h-8 rounded px-2.5 text-[12px] font-medium transition-colors duration-150 ${tab === id ? "bg-surface text-fg" : "text-muted hover:text-fg"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <Code>{text}</Code>
       <div className="flex flex-wrap gap-2">
-        <CopyButton text={script} />
+        <CopyButton text={text} />
         <Button variant="primary" onClick={onDone}>
           Done
         </Button>
@@ -42,9 +63,10 @@ function KeyResult({ created, onDone }: { readonly created: CreatedKey; readonly
   );
 }
 
-function KeyCard({ machine, now, onError }: { readonly machine: Machine; readonly now: number; readonly onError: (message: string) => void }) {
+function KeyRow({ machine, now, onError }: { readonly machine: Machine; readonly now: number; readonly onError: (message: string) => void }) {
   const { hub } = useHub();
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
   const seen = isSet(machine.last_seen);
   const revoke = async () => {
     if (!window.confirm(`Revoke ${machine.key}? Anything using it stops working immediately.`)) return;
@@ -57,28 +79,34 @@ function KeyCard({ machine, now, onError }: { readonly machine: Machine; readonl
     } else onError(`Revoke failed: ${errorMessage(result.failure)}`);
   };
   return (
-    <Card>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="break-all font-semibold">{machine.key}</div>
-        <span className="text-sm text-muted" title={local(machine.last_seen)}>
-          {seen ? `used ${relative(machine.last_seen, now)}` : "never used"}
+    <li className="px-4 py-2.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+          <StatusDot tone={seen ? "ok" : "info"} />
+          <span className="tnum truncate text-[13px] font-medium">{machine.key}</span>
+          <ChevronDown aria-hidden className={`size-3.5 shrink-0 text-muted transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
+        </button>
+        <span className="tnum shrink-0 text-[12px] text-muted" title={local(machine.last_seen)}>
+          {seen ? relative(machine.last_seen, now) : "never"}
         </span>
-      </div>
-      {seen ? (
-        <>
-          <div className="mt-1 break-all text-sm text-muted">{[machine.last_ip, machine.user_agent].filter(Boolean).join(" · ")}</div>
-          <div className="mt-3">
-            <UsageStats usage={machine.usage} extra={[["Authenticated calls", compact(machine.requests)]]} />
-          </div>
-        </>
-      ) : null}
-      <div className="mt-3">
-        <Button variant="danger" busy={busy} onClick={() => void revoke()}>
-          <Trash2 aria-hidden className="size-4" />
+        <span className="tnum hidden shrink-0 text-[12px] text-muted sm:inline">{compact(machine.requests)} calls</span>
+        <Button variant="danger" busy={busy} onClick={() => void revoke()} className="min-h-8 px-2">
+          <Trash2 aria-hidden className="size-3.5" />
           Revoke
         </Button>
       </div>
-    </Card>
+      {open ? (
+        <div className="mt-2 grid gap-1 pl-3.5 text-[12px] text-muted">
+          <div className="tnum break-all">{[machine.last_ip, machine.user_agent].filter(Boolean).join(" · ") || "No client details yet"}</div>
+          <div className="tnum">
+            {compact(machine.usage?.requests)} requests
+            {machine.usage?.failures ? ` (${compact(machine.usage.failures)} failed)` : ""} · in/out {compact(machine.usage?.input_tokens)} /{" "}
+            {compact(machine.usage?.output_tokens)} · cache r/w {compact(machine.usage?.cache_read_tokens)} /{" "}
+            {compact(machine.usage?.cache_write_tokens)}
+          </div>
+        </div>
+      ) : null}
+    </li>
   );
 }
 
@@ -89,6 +117,7 @@ export function KeysView() {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<CreatedKey | undefined>(() => pendingKey);
 
   const create = async (event: FormEvent) => {
@@ -101,40 +130,47 @@ export function KeysView() {
       setCreated(result.success);
       setName("");
       setError("");
+      setCreating(false);
       resource.refresh();
     } else setError(`Could not create the key: ${errorMessage(result.failure)}`);
   };
 
   return (
     <>
-      <PageHeading title="API keys" />
-      <Card>
-        <h2 className="font-semibold">Create an API key</h2>
-        <p className="mt-1 text-sm text-muted">One key per machine, server or agent, so each can be revoked alone. The key is shown once.</p>
-        <form onSubmit={(e) => void create(e)} className="mt-3 flex flex-col gap-2 sm:flex-row">
-          <Input
-            id="key-name"
-            label="Key name"
-            type="text"
-            placeholder="laptop, build-server, agent-1"
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            required
-            maxLength={24}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-          <Button type="submit" variant="primary" busy={busy}>
-            Create
-          </Button>
-        </form>
-        {error ? (
-          <div className="mt-2">
-            <ErrorNote>{error}</ErrorNote>
-          </div>
-        ) : null}
-      </Card>
+      <PageHeading title="API keys" sub="One key per machine, server or agent; revoke each on its own">
+        <Button variant="primary" onClick={() => setCreating((v) => !v)} aria-expanded={creating}>
+          {creating ? <X aria-hidden className="size-4" /> : <Plus aria-hidden className="size-4" />}
+          {creating ? "Close" : "New key"}
+        </Button>
+      </PageHeading>
+
+      {creating ? (
+        <Card className="mb-4">
+          <form onSubmit={(e) => void create(e)} className="flex flex-col gap-2 sm:flex-row">
+            <Input
+              id="key-name"
+              label="Key name"
+              type="text"
+              placeholder="laptop, build-server, agent-1"
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              required
+              maxLength={24}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+            <Button type="submit" variant="primary" busy={busy}>
+              Create
+            </Button>
+          </form>
+        </Card>
+      ) : null}
+      {error ? (
+        <div className="mb-3">
+          <ErrorNote>{error}</ErrorNote>
+        </div>
+      ) : null}
       {created ? (
         <KeyResult
           created={created}
@@ -144,15 +180,21 @@ export function KeysView() {
           }}
         />
       ) : null}
-      <SectionTitle>Keys</SectionTitle>
+
+      <div className="mb-2 mt-2 flex items-baseline justify-between gap-2">
+        <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Active keys</h2>
+        <span className="tnum text-[11px] text-muted">{hub.machines.length}</span>
+      </div>
       {hub.machines.length === 0 ? (
-        <Empty title="No API keys yet" />
+        <Empty title="No API keys yet">Use New key above to create one for a machine or agent.</Empty>
       ) : (
-        <div className="grid gap-3 xl:grid-cols-2">
-          {hub.machines.map((m) => (
-            <KeyCard key={m.id} machine={m} now={now} onError={setError} />
-          ))}
-        </div>
+        <Panel>
+          <ul className="divide-y divide-line">
+            {hub.machines.map((m) => (
+              <KeyRow key={m.id} machine={m} now={now} onError={setError} />
+            ))}
+          </ul>
+        </Panel>
       )}
     </>
   );

@@ -12,7 +12,9 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
+	googleaiauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/googleai"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
@@ -25,6 +27,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -62,6 +65,12 @@ func NewGeminiInteractionsExecutor(cfg *config.Config) *GeminiExecutor {
 	return &GeminiExecutor{cfg: cfg, identifier: "gemini-interactions"}
 }
 
+// NewGeminiUltraExecutor creates a Gemini executor bound to the Google AI Ultra plan
+// provider: per-user-quota Interactions endpoint, DPoP-bound OAuth refresh, omp User-Agent.
+func NewGeminiUltraExecutor(cfg *config.Config) *GeminiExecutor {
+	return &GeminiExecutor{cfg: cfg, identifier: googleaiauth.ProviderID}
+}
+
 // Identifier returns the executor identifier.
 func (e *GeminiExecutor) Identifier() string {
 	if e == nil || strings.TrimSpace(e.identifier) == "" {
@@ -72,7 +81,8 @@ func (e *GeminiExecutor) Identifier() string {
 
 // RequestToFormat reports the upstream request format used after auth selection.
 func (e *GeminiExecutor) RequestToFormat(req cliproxyexecutor.Request, opts cliproxyexecutor.Options) sdktranslator.Format {
-	if strings.EqualFold(strings.TrimSpace(e.Identifier()), "gemini-interactions") && nativeInteractionsSourceFormat(opts.SourceFormat) {
+	id := strings.TrimSpace(e.Identifier())
+	if (strings.EqualFold(id, "gemini-interactions") || strings.EqualFold(id, googleaiauth.ProviderID)) && nativeInteractionsSourceFormat(opts.SourceFormat) {
 		return sdktranslator.FormatInteractions
 	}
 	return sdktranslator.FormatGemini
@@ -81,6 +91,17 @@ func (e *GeminiExecutor) RequestToFormat(req cliproxyexecutor.Request, opts clip
 // PrepareRequest injects Gemini credentials into the outgoing HTTP request.
 func (e *GeminiExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Auth) error {
 	if req == nil {
+		return nil
+	}
+	if isGoogleAIUltraAuth(auth) {
+		req.Header.Del("x-goog-api-key")
+		if token := googleAIUltraAccessToken(auth); token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		} else {
+			req.Header.Del("Authorization")
+		}
+		req.Header.Set("User-Agent", googleaiauth.DefaultUserAgent)
+		applyGeminiHeaders(req, auth)
 		return nil
 	}
 	apiKey := geminiAPIKey(auth)
@@ -569,7 +590,7 @@ func (e *GeminiExecutor) executeInteractions(ctx context.Context, auth *cliproxy
 	continuation, body := helps.PrepareAntigravityInteractions(auth, req, opts, targetName, body)
 
 	baseURL := resolveGeminiBaseURL(auth)
-	url := fmt.Sprintf("%s/%s/interactions", baseURL, glAPIVersion)
+	url := geminiInteractionsURL(baseURL, auth)
 	body = helps.ApplyPayloadConfigWithRequest(e.cfg, targetName, "interactions", fromProtocol, "", body, originalTranslated, requestedModel, requestPath, opts.Headers)
 	reporter.SetTranslatedRequestMetadata(body, "interactions")
 	httpReq, errRequest := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
@@ -577,7 +598,13 @@ func (e *GeminiExecutor) executeInteractions(ctx context.Context, auth *cliproxy
 		return resp, errRequest
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
+	if isGoogleAIUltraAuth(auth) {
+		httpReq.Header.Del("x-goog-api-key")
+		if token := googleAIUltraAccessToken(auth); token != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+token)
+		}
+		httpReq.Header.Set("User-Agent", googleaiauth.DefaultUserAgent)
+	} else if apiKey != "" {
 		httpReq.Header.Set("x-goog-api-key", apiKey)
 	}
 	applyGeminiHeaders(httpReq, auth, opts.Headers)
@@ -660,7 +687,7 @@ func (e *GeminiExecutor) executeInteractionsStream(ctx context.Context, auth *cl
 	continuation, body := helps.PrepareAntigravityInteractions(auth, req, opts, targetName, body)
 	body = helps.SetBoolIfDifferent(body, "stream", true)
 	baseURL := resolveGeminiBaseURL(auth)
-	url := fmt.Sprintf("%s/%s/interactions", baseURL, glAPIVersion)
+	url := geminiInteractionsURL(baseURL, auth)
 	body = helps.ApplyPayloadConfigWithRequest(e.cfg, targetName, "interactions", fromProtocol, "", body, originalTranslated, requestedModel, requestPath, opts.Headers)
 	reporter.SetTranslatedRequestMetadata(body, "interactions")
 	httpReq, errRequest := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
@@ -668,7 +695,14 @@ func (e *GeminiExecutor) executeInteractionsStream(ctx context.Context, auth *cl
 		return nil, errRequest
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
+	if isGoogleAIUltraAuth(auth) {
+		httpReq.Header.Del("x-goog-api-key")
+		if token := googleAIUltraAccessToken(auth); token != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+token)
+		}
+		httpReq.Header.Set("Accept", "text/event-stream")
+		httpReq.Header.Set("User-Agent", googleaiauth.DefaultUserAgent)
+	} else if apiKey != "" {
 		httpReq.Header.Set("x-goog-api-key", apiKey)
 	}
 	applyGeminiHeaders(httpReq, auth, opts.Headers)
@@ -902,10 +936,118 @@ func (e *GeminiExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
 	return cliproxyexecutor.Response{Payload: translated, Headers: resp.Header.Clone()}, nil
 }
 
-// Refresh refreshes the authentication credentials (no-op for Gemini API key).
+// Refresh refreshes the authentication credentials: DPoP-bound Google AI Ultra
+// plan tokens are renewed; Gemini API keys are a no-op.
 func (e *GeminiExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*cliproxyauth.Auth, error) {
 	if refreshed, handled, err := helps.RefreshAuthViaHome(ctx, e.cfg, auth); handled {
 		return refreshed, err
+	}
+	if isGoogleAIUltraAuth(auth) {
+		return e.refreshGoogleAIUltra(ctx, auth)
+	}
+	return auth, nil
+}
+
+const googleAIUltraRequestTokenSafetyWindow = 5 * time.Minute
+
+// ShouldPrepareRequestAuth reports whether an Ultra credential needs a pre-request token refresh.
+func (e *GeminiExecutor) ShouldPrepareRequestAuth(auth *cliproxyauth.Auth) bool {
+	if !isGoogleAIUltraAuth(auth) {
+		return false
+	}
+	accessToken := googleAIUltraAccessToken(auth)
+	if accessToken == "" {
+		return true
+	}
+	if expiry, ok := auth.ExpirationTime(); ok && !expiry.IsZero() {
+		return !expiry.After(time.Now().Add(googleAIUltraRequestTokenSafetyWindow))
+	}
+	return false
+}
+
+// PrepareRequestAuth refreshes an expired or missing Google AI Ultra access token.
+func (e *GeminiExecutor) PrepareRequestAuth(ctx context.Context, auth *cliproxyauth.Auth) (*cliproxyauth.Auth, error) {
+	if !isGoogleAIUltraAuth(auth) {
+		return nil, nil
+	}
+	return e.refreshGoogleAIUltra(ctx, auth)
+}
+
+var googleAIUltraRefreshGroup singleflight.Group
+
+func (e *GeminiExecutor) refreshGoogleAIUltra(ctx context.Context, auth *cliproxyauth.Auth) (*cliproxyauth.Auth, error) {
+	if auth == nil {
+		return nil, statusErr{code: http.StatusInternalServerError, msg: "google-ai-ultra: auth is nil"}
+	}
+	refreshToken, _ := auth.Metadata["refresh_token"].(string)
+	refreshToken = strings.TrimSpace(refreshToken)
+	if refreshToken == "" {
+		return auth, nil
+	}
+	key, errKey := googleaiauth.ParseDPoPKey(auth.Metadata["dpop_key"])
+	if errKey != nil {
+		return nil, statusErr{code: http.StatusUnauthorized, msg: "google-ai-ultra: missing or invalid DPoP key"}
+	}
+	nonce, _ := auth.Metadata["dpop_nonce"].(string)
+	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 30*time.Second)
+	client := googleaiauth.NewClient(httpClient)
+	credID := strings.TrimSpace(auth.ID)
+	if credID == "" {
+		credID = refreshToken
+	}
+	v, errVal, _ := googleAIUltraRefreshGroup.Do(credID, func() (any, error) {
+		return client.RefreshToken(ctx, credID, refreshToken, key, nonce)
+	})
+	if errVal != nil {
+		if errors.Is(errVal, googleaiauth.ErrInvalidGrant) || errors.Is(errVal, googleaiauth.ErrUnauthorizedClient) {
+			return nil, statusErr{code: http.StatusUnauthorized, msg: errVal.Error()}
+		}
+		return nil, errVal
+	}
+	tr, _ := v.(*googleaiauth.TokenResponse)
+	if tr == nil {
+		return nil, statusErr{code: http.StatusBadGateway, msg: "google-ai-ultra: empty refresh response"}
+	}
+	if auth.Metadata == nil {
+		auth.Metadata = make(map[string]any)
+	}
+	auth.Metadata["type"] = googleaiauth.ProviderID
+	auth.Metadata["auth_kind"] = "oauth"
+	if tr.AccessToken != "" {
+		auth.Metadata["access_token"] = tr.AccessToken
+	}
+	if tr.RefreshToken != "" {
+		auth.Metadata["refresh_token"] = tr.RefreshToken
+	}
+	if tr.IDToken != "" {
+		auth.Metadata["id_token"] = tr.IDToken
+	}
+	if tr.TokenType != "" {
+		auth.Metadata["token_type"] = tr.TokenType
+	}
+	if tr.Scope != "" {
+		auth.Metadata["scope"] = tr.Scope
+	}
+	if tr.ExpiresIn > 0 {
+		auth.Metadata["expires_in"] = tr.ExpiresIn
+		auth.Metadata["expired"] = time.Now().Add(time.Duration(tr.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
+	}
+	if tr.DPoPNonce != "" {
+		auth.Metadata["dpop_nonce"] = tr.DPoPNonce
+	}
+	if tr.Email != "" {
+		auth.Metadata["email"] = tr.Email
+	}
+	if tr.Sub != "" {
+		auth.Metadata["sub"] = tr.Sub
+	}
+	auth.Metadata["last_refresh"] = time.Now().UTC().Format(time.RFC3339)
+	if auth.Attributes == nil {
+		auth.Attributes = make(map[string]string)
+	}
+	auth.Attributes["auth_kind"] = "oauth"
+	if strings.TrimSpace(auth.Attributes["base_url"]) == "" {
+		auth.Attributes["base_url"] = googleaiauth.DefaultBaseURL
 	}
 	return auth, nil
 }
@@ -975,7 +1117,37 @@ func (e *GeminiExecutor) resolveGeminiConfig(auth *cliproxyauth.Auth) *config.Ge
 }
 
 func shouldExecuteNativeInteractions(auth *cliproxyauth.Auth, opts cliproxyexecutor.Options) bool {
-	return nativeInteractionsSourceFormat(opts.SourceFormat) && isNativeInteractionsAuth(auth)
+	return nativeInteractionsSourceFormat(opts.SourceFormat) && (isNativeInteractionsAuth(auth) || isGoogleAIUltraAuth(auth))
+}
+
+// isGoogleAIUltraAuth reports whether the credential is a Google AI Ultra plan OAuth login.
+func isGoogleAIUltraAuth(auth *cliproxyauth.Auth) bool {
+	if auth == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(auth.Provider), googleaiauth.ProviderID)
+}
+
+// googleAIUltraAccessToken returns the OAuth access token for a Google AI Ultra credential.
+func googleAIUltraAccessToken(auth *cliproxyauth.Auth) string {
+	if auth == nil || auth.Metadata == nil {
+		return ""
+	}
+	token, _ := auth.Metadata["access_token"].(string)
+	return strings.TrimSpace(token)
+}
+
+// geminiInteractionsURL returns the Interactions endpoint for the credential: the
+// per-user-quota method for Google AI Ultra plan tokens, the standard method for API keys.
+func geminiInteractionsURL(baseURL string, auth *cliproxyauth.Auth) string {
+	base := strings.TrimRight(baseURL, "/")
+	if isGoogleAIUltraAuth(auth) {
+		if strings.HasSuffix(base, "/v1beta") {
+			return base + ":createPerUserQuota"
+		}
+		return base + googleaiauth.InteractionsPerUserQuotaPath
+	}
+	return fmt.Sprintf("%s/%s/interactions", base, glAPIVersion)
 }
 
 func nativeInteractionsSourceFormat(format sdktranslator.Format) bool {

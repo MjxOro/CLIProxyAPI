@@ -111,6 +111,46 @@ func TestTrackerCountsCachedInputOnceForEveryProvider(t *testing.T) {
 	}
 }
 
+func TestModelTotalsPersistAndBackfill(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub.db")
+	now := time.Unix(1_800_000_000, 0).UTC()
+	ctx := context.Background()
+	first := openTracker(t, path)
+	first.now = func() time.Time { return now }
+	first.HandleUsage(ctx, coreusage.Record{APIKey: "k1", AuthID: "openai-compatibility:opengateway:1", Provider: "openai-compatible-opengateway",
+		Model: "deepseek/deepseek-v4-pro", RequestedAt: now, Detail: coreusage.Detail{InputTokens: 100, OutputTokens: 20, CacheReadTokens: 5}})
+	first.HandleUsage(ctx, coreusage.Record{APIKey: "k1", AuthID: "openai-compatibility:opengateway:1", Provider: "openai-compatible-opengateway",
+		Model: "deepseek/deepseek-v4-pro", RequestedAt: now, Failed: true, Detail: coreusage.Detail{InputTokens: 10}})
+	first.HandleUsage(ctx, coreusage.Record{APIKey: "k1", AuthID: "openai-compatibility:opengateway:1", Provider: "openai-compatible-opengateway",
+		Model: "deepseek/deepseek-flash", RequestedAt: now, Detail: coreusage.Detail{InputTokens: 7, OutputTokens: 3}})
+
+	snapshot := first.Snapshot()
+	models := snapshot.Accounts["openai-compatibility:opengateway:1"].Models
+	if len(models) != 2 || models[0].Model != "deepseek/deepseek-flash" || models[1].Model != "deepseek/deepseek-v4-pro" {
+		t.Fatalf("models = %+v", models)
+	}
+	// OpenAI-style input includes cached tokens: 100 (of which 5 cached) + 10 failed = 105 uncached.
+	pro := models[1]
+	if pro.Requests != 2 || pro.Failures != 1 || pro.InputTokens != 105 || pro.OutputTokens != 20 || pro.CacheReadTokens != 5 {
+		t.Fatalf("deepseek-v4-pro model usage = %+v", pro)
+	}
+
+	// A database whose model_totals table is missing or stale is backfilled from usage_events once.
+	if _, errExec := first.db.Exec(`DELETE FROM model_totals`); errExec != nil {
+		t.Fatal(errExec)
+	}
+	if _, errExec := first.db.Exec(`DELETE FROM meta WHERE key = 'model_totals_backfilled'`); errExec != nil {
+		t.Fatal(errExec)
+	}
+	first.Close()
+
+	second := openTracker(t, path)
+	reloaded := second.Snapshot().Accounts["openai-compatibility:opengateway:1"].Models
+	if len(reloaded) != 2 || reloaded[1].Requests != 2 || reloaded[1].InputTokens != 105 || reloaded[1].CacheReadTokens != 5 {
+		t.Fatalf("backfilled models = %+v", reloaded)
+	}
+}
+
 func TestActivityAndQuotaSurviveRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hub.db")
 	first := NewTracker()

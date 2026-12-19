@@ -1,6 +1,7 @@
 package management
 
 import (
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -296,14 +297,14 @@ func TestHubTotalUsage(t *testing.T) {
 	t2 := time.Date(2026, 12, 4, 18, 30, 0, 0, time.UTC)
 	t3 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 
-	if empty := hubTotalUsage(nil); empty != (hubstats.TokenUsage{}) {
+	if empty := hubTotalUsage(nil); empty.Requests != 0 || empty.InputTokens != 0 || len(empty.Models) != 0 {
 		t.Fatalf("empty total = %+v, want zero", empty)
 	}
 
 	accounts := map[string]hubstats.TokenUsage{
 		"claude:oauth:a":                          {Requests: 10, Failures: 1, InputTokens: 100, OutputTokens: 20, CacheReadTokens: 5, CacheWriteTokens: 1, LastRequestAt: t1},
 		hubAgyProvider:                            {Requests: 2, InputTokens: 50, OutputTokens: 10, LastRequestAt: t2},
-		"openai-compatibility:fireworks:fw1":      {Requests: 3, Failures: 1, InputTokens: 30, OutputTokens: 15, CacheReadTokens: 2, LastRequestAt: t3},
+		"openai-compatibility:fireworks:fw1":      {Requests: 3, Failures: 1, InputTokens: 30, OutputTokens: 15, CacheReadTokens: 2, LastRequestAt: t3, Models: []hubstats.ModelUsage{{Model: "accounts/fireworks/models/deepseek-v4p1-flash", Requests: 3, InputTokens: 30}}},
 		"openai-compatibility:opengateway:gw1":    {Requests: 4, InputTokens: 40, CacheWriteTokens: 3},
 		"meta:apikey:m1":                          {Requests: 1, OutputTokens: 5},
 		"openai-compatibility:vercel:v1":          {Requests: 2, InputTokens: 20},
@@ -317,5 +318,66 @@ func TestHubTotalUsage(t *testing.T) {
 		got.CacheReadTokens != 7 || got.CacheWriteTokens != 4 ||
 		!got.LastRequestAt.Equal(t2) {
 		t.Fatalf("total usage = %+v", got)
+	}
+	if len(got.Models) != 1 || got.Models[0].Model != "accounts/fireworks/models/deepseek-v4p1-flash" || got.Models[0].Requests != 3 {
+		t.Fatalf("total models = %+v", got.Models)
+	}
+}
+
+func TestMergeModelUsage(t *testing.T) {
+	if got := mergeModelUsage(nil, nil); got != nil {
+		t.Fatalf("empty merge = %+v, want nil", got)
+	}
+	got := mergeModelUsage(
+		[]hubstats.ModelUsage{{Model: "b", Requests: 1, InputTokens: 10, CacheReadTokens: 2}, {Model: "a", Requests: 2, OutputTokens: 5}},
+		[]hubstats.ModelUsage{{Model: "b", Requests: 3, InputTokens: 20, CacheWriteTokens: 4}, {Model: "c", Failures: 1}},
+	)
+	if len(got) != 3 || got[0].Model != "a" || got[1].Model != "b" || got[2].Model != "c" {
+		t.Fatalf("merged models = %+v", got)
+	}
+	if got[1].Requests != 4 || got[1].InputTokens != 30 || got[1].CacheReadTokens != 2 || got[1].CacheWriteTokens != 4 {
+		t.Fatalf("merged b = %+v", got[1])
+	}
+	if got[2].Failures != 1 || got[2].Requests != 0 {
+		t.Fatalf("merged c = %+v", got[2])
+	}
+}
+
+func TestHubPerMillion(t *testing.T) {
+	for _, test := range []struct {
+		raw    string
+		want   float64
+		wantOK bool
+	}{
+		{"0.00000009", 0.09, true},
+		{"0", 0, true},
+		{"0.000004", 4, true},
+		{"", 0, false},
+		{"nope", 0, false},
+		{"-1", 0, false},
+		{"NaN", 0, false},
+		{"Inf", 0, false},
+	} {
+		got, ok := hubPerMillion(test.raw)
+		if ok != test.wantOK || (ok && math.Abs(got-test.want) > 1e-9) {
+			t.Fatalf("hubPerMillion(%q) = %g, %v; want %g, %v", test.raw, got, ok, test.want, test.wantOK)
+		}
+	}
+}
+
+func TestHubPricingCandidates(t *testing.T) {
+	candidates := hubPricingCandidates("accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast")
+	want := []string{
+		"accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast",
+		"deepseek-v4p1-flash-1214-ultrafast",
+		"fireworks/deepseek-v4p1-flash-1214-ultrafast",
+	}
+	for _, w := range want {
+		if !slices.Contains(candidates, w) {
+			t.Fatalf("candidates %v missing %q", candidates, w)
+		}
+	}
+	if got := hubPricingCandidates("  "); got != nil {
+		t.Fatalf("blank candidates = %v, want nil", got)
 	}
 }

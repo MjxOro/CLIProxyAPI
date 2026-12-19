@@ -53,6 +53,8 @@ func (s *Server) registerManagementV8Routes() {
 	v8.DELETE("/credentials/vercel-keys/:id", s.mgmt.DeleteHubVercelKey)
 	v8.POST("/credentials/fireworks-keys", s.mgmt.AddHubFireworksKey)
 	v8.DELETE("/credentials/fireworks-keys/:id", s.mgmt.DeleteHubFireworksKey)
+	v8.POST("/credentials/stencil-keys", s.mgmt.AddHubStencilKey)
+	v8.DELETE("/credentials/stencil-keys/:id", s.mgmt.DeleteHubStencilKey)
 	v8.Any("/agents/*path", s.mgmt.ProxyAgentLogin)
 
 	v8.GET("/credentials", s.mgmt.ListAuthFiles)
