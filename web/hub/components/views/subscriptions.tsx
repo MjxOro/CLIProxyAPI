@@ -23,7 +23,7 @@ import { estimateAccountCost, formatCacheSaved, formatEstimate } from "@/lib/pri
 import { ProviderLinks } from "../provider-links";
 import { Button, Card, Empty, ErrorNote, Input, PageHeading, Panel, StatusDot } from "../ui";
 
-type KeyKind = "gemini" | "meta" | "vercel" | "fireworks" | "stencil";
+type KeyKind = "gemini" | "meta" | "vercel" | "fireworks";
 
 const KEY_KINDS: Readonly<Record<KeyKind, { readonly label: string; readonly id: string; readonly placeholder: string; readonly docs: string; readonly note: ReactNode }>> = {
   gemini: {
@@ -54,16 +54,9 @@ const KEY_KINDS: Readonly<Record<KeyKind, { readonly label: string; readonly id:
     docs: "https://app.fireworks.ai/settings/users/api-keys",
     note: <>Auto-discovers models and exposes them as <code className="tnum">fireworks/&lt;model&gt;</code>.</>,
   },
-  stencil: {
-    label: "OMP Pass key",
-    id: "stencil-key",
-    placeholder: "sk-omp-…",
-    docs: "https://omp.sh/",
-    note: <>Shared omp pass allowance: auto-discovers Stencil Cloud models as <code className="tnum">stencil/&lt;vendor&gt;/&lt;model&gt;</code> and powers <code className="tnum">/v1/spotlight</code> for every machine.</>,
-  },
 };
 
-function KeyRow({ kind, entry, onError }: { readonly kind: KeyKind; readonly entry: GeminiKey | MetaKey | VercelKey | FireworksKey | StencilKey; readonly onError: (message: string) => void }) {
+function KeyRow({ kind, entry, onError }: { readonly kind: KeyKind; readonly entry: GeminiKey | MetaKey | VercelKey | FireworksKey; readonly onError: (message: string) => void }) {
   const { hub } = useHub();
   const [busy, setBusy] = useState(false);
   const remove = async () => {
@@ -76,9 +69,7 @@ function KeyRow({ kind, entry, onError }: { readonly kind: KeyKind; readonly ent
           ? removeMetaKey(entry.id)
           : kind === "vercel"
             ? removeVercelKey(entry.id)
-            : kind === "stencil"
-              ? removeStencilKey(entry.id)
-              : removeFireworksKey(entry.id);
+            : removeFireworksKey(entry.id);
     const result = await run(effect);
     setBusy(false);
     if (Result.isSuccess(result)) {
@@ -101,6 +92,121 @@ function KeyRow({ kind, entry, onError }: { readonly kind: KeyKind; readonly ent
         Remove
       </Button>
     </li>
+  );
+}
+
+/** One OMP Pass subscription row: live Stencil Cloud quota windows, plan status and API-equivalent usage. */
+function StencilSubscriptionRow({ entry, now, onError }: { readonly entry: StencilKey; readonly now: number; readonly onError: (message: string) => void }) {
+  const { hub } = useHub();
+  const [busy, setBusy] = useState(false);
+  const health = healthOf(entry.health ?? "ok");
+  const estimate = estimateAccountCost(entry.token_usage, "stencil");
+  const saved = estimate.cacheSaved ?? 0;
+  const hasUsage = (entry.token_usage?.requests ?? 0) > 0;
+  const remove = async () => {
+    if (!window.confirm(`Remove this OMP Pass (${entry.hint})? Its models and Spotlight stop working immediately.`)) return;
+    setBusy(true);
+    const result = await run(removeStencilKey(entry.id));
+    setBusy(false);
+    if (Result.isSuccess(result)) {
+      onError("");
+      hub.refresh();
+    } else onError(`Remove failed: ${errorMessage(result.failure)}`);
+  };
+  return (
+    <li className="px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <StatusDot tone={health.tone} />
+          <span className="break-all font-medium">{entry.hint}</span>
+          <span className="shrink-0 text-[12px] text-muted">
+            {entry.plan_name ? entry.plan_name : "OMP Pass"}
+            {entry.plan_status ? ` · ${entry.plan_status}` : ""}
+          </span>
+          {health.tone !== "ok" ? <StatusDot tone={health.tone} label={health.label} /> : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <ProviderLinks provider="stencil" />
+          <Button variant="danger" busy={busy} onClick={() => void remove()} className="min-h-8 px-2">
+            <Trash2 aria-hidden className="size-3.5" />
+            Remove
+          </Button>
+        </div>
+      </div>
+      {entry.health_detail ? <p className="mt-1 pl-3.5 text-[12px] text-warn">{entry.health_detail}</p> : null}
+      <div className="mt-2 pl-3.5">
+        <AccountQuotaStrip
+          account={{
+            provider: "stencil",
+            quota_windows: entry.quota_windows,
+            quota_observed_at: entry.quota_observed_at,
+            quota_error: entry.quota_error,
+          }}
+          now={now}
+        />
+      </div>
+      {entry.plan_exempt ? <p className="mt-1 pl-3.5 text-[11px] text-muted">Usage on this account is not metered.</p> : null}
+      {hasUsage && estimate.status !== "unavailable" ? (
+        <div className="tnum mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-3.5 text-[11px] text-muted">
+          <span>API-equiv. <span className="font-medium text-fg">{formatEstimate(estimate)}</span></span>
+          {saved > 0 ? <span className="text-ok">saved {formatCacheSaved(estimate)}</span> : null}
+          {estimate.partial ? <span title="Some usage rows have no model name and are excluded.">partial</span> : null}
+          <span title="Estimated at public API list prices from token usage; not your subscription bill.">
+            list price · not billed
+          </span>
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+/** OMP Pass connects with the sk-omp key Stencil Cloud issues for the subscription. */
+function StencilConnectForm({ onClose, onError }: { readonly onClose: () => void; readonly onError: (message: string) => void }) {
+  const { hub } = useHub();
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const add = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    const result = await run(addStencilKey(key.trim()));
+    setBusy(false);
+    if (Result.isSuccess(result)) {
+      setKey("");
+      onError("");
+      onClose();
+      hub.refresh();
+    } else {
+      onError(`Could not add the OMP Pass: ${errorMessage(result.failure)}`);
+    }
+  };
+  return (
+    <form onSubmit={(e) => void add(e)} className="mt-4 grid gap-2 border-t border-line pt-4">
+      <p className="text-[12px] text-muted">
+        Paste the OMP Pass key (<code className="tnum">sk-omp-…</code>) from your Stencil Cloud subscription. The hub shares the plan&apos;s
+        5-hour and weekly allowance across every machine, exposes models as <code className="tnum">stencil/&lt;vendor&gt;/&lt;model&gt;</code>, and powers{" "}
+        <code className="tnum">/v1/spotlight</code>.{" "}
+        <a className="text-accent underline underline-offset-2" href="https://omp.sh/" target="_blank" rel="noopener noreferrer">
+          OMP Pass
+        </a>
+      </p>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Input
+          id="stencil-key"
+          label="OMP Pass key"
+          type="password"
+          placeholder="sk-omp-…"
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          required
+          value={key}
+          onChange={(e) => setKey(e.target.value)}
+        />
+        <Button type="submit" variant="primary" busy={busy}>
+          Connect
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -212,6 +318,7 @@ function ConnectPanel({ onClose, onError }: { readonly onClose: () => void; read
   const { start } = useFlow();
   const [tab, setTab] = useState<"plan" | "key">("plan");
   const [agyOpen, setAgyOpen] = useState(false);
+  const [stencilOpen, setStencilOpen] = useState(false);
   const [keyKind, setKeyKind] = useState<KeyKind | null>(null);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
@@ -227,9 +334,7 @@ function ConnectPanel({ onClose, onError }: { readonly onClose: () => void; read
           ? addVercelKey(key.trim())
           : keyKind === "fireworks"
             ? addFireworksKey(key.trim())
-            : keyKind === "stencil"
-              ? addStencilKey(key.trim())
-              : addGeminiKey(key.trim());
+            : addGeminiKey(key.trim());
     const result = await run(effect);
     setBusy(false);
     if (Result.isSuccess(result)) {
@@ -269,6 +374,8 @@ function ConnectPanel({ onClose, onError }: { readonly onClose: () => void; read
           <div className="mt-4">
             <AgyCard title="Google Antigravity (agy)" subtitle="Gemini models through agy on the hub box." />
           </div>
+        ) : stencilOpen ? (
+          <StencilConnectForm onClose={() => setStencilOpen(false)} onError={onError} />
         ) : (
           <ul className="mt-3 grid gap-1">
             {PROVIDERS.map((p) => (
@@ -281,13 +388,14 @@ function ConnectPanel({ onClose, onError }: { readonly onClose: () => void; read
                   variant="secondary"
                   onClick={() => {
                     if (p.id === "agy") setAgyOpen(true);
+                    else if (p.id === "stencil") setStencilOpen(true);
                     else {
                       start(p.id);
                       onClose();
                     }
                   }}
                 >
-                  Sign in
+                  {p.id === "stencil" ? "Connect" : "Sign in"}
                 </Button>
               </li>
             ))}
@@ -521,7 +629,7 @@ export function SubscriptionsView() {
           <Panel>
             <ul className="divide-y divide-line">
               {hub.stencilKeys.map((entry) => (
-                <KeyRow key={entry.id} kind="stencil" entry={entry} onError={setError} />
+                <StencilSubscriptionRow key={entry.id} entry={entry} now={now} onError={setError} />
               ))}
             </ul>
           </Panel>

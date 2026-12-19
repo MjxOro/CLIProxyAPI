@@ -3,10 +3,12 @@ package management
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/hubstats"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 const (
@@ -15,13 +17,24 @@ const (
 	hubStencilDefaultURL    = "https://cloud.stencil.so/v1"
 )
 
-// hubStencilKey is how the dashboard sees an OMP Pass (Stencil Cloud) credential: never the key itself.
+// hubStencilKey is how the dashboard sees an OMP Pass (Stencil Cloud) subscription
+// credential: never the key itself. Quota windows and plan status come from Stencil
+// Cloud's /v1/usage endpoint.
 type hubStencilKey struct {
-	ID         string              `json:"id"`
-	Hint       string              `json:"hint"`
-	BaseURL    string              `json:"base_url,omitempty"`
-	AuthID     string              `json:"auth_id,omitempty"`
-	TokenUsage hubstats.TokenUsage `json:"token_usage"`
+	ID              string                 `json:"id"`
+	Hint            string                 `json:"hint"`
+	BaseURL         string                 `json:"base_url,omitempty"`
+	AuthID          string                 `json:"auth_id,omitempty"`
+	TokenUsage      hubstats.TokenUsage    `json:"token_usage"`
+	Health          string                 `json:"health,omitempty"`
+	HealthDetail    string                 `json:"health_detail,omitempty"`
+	QuotaWindows    []coreauth.QuotaWindow `json:"quota_windows"`
+	QuotaObservedAt *time.Time             `json:"quota_observed_at,omitempty"`
+	QuotaError      string                 `json:"quota_error,omitempty"`
+	PlanName        string                 `json:"plan_name,omitempty"`
+	PlanStatus      string                 `json:"plan_status,omitempty"`
+	PlanExempt      bool                   `json:"plan_exempt,omitempty"`
+	apiKey          string
 }
 
 // AddHubStencilKey adds an OMP Pass key (sk-omp-…) to api-keys.openai-compatibility
@@ -147,6 +160,7 @@ func (h *Handler) DeleteHubStencilKey(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "OMP Pass key not found"})
 		return
 	}
+	forgetHubStencilUsage(id)
 
 	h.cfg.OpenAICompatibility = updated
 	if !h.persistLocked(c) {
@@ -170,9 +184,11 @@ func hubStencilKeys(entries []config.OpenAICompatibility) []hubStencilKey {
 				continue
 			}
 			keys = append(keys, hubStencilKey{
-				ID:      hubstats.KeyID(entry.APIKey),
-				Hint:    hubstats.KeyHint(entry.APIKey),
-				BaseURL: baseURL,
+				ID:           hubstats.KeyID(entry.APIKey),
+				Hint:         hubstats.KeyHint(entry.APIKey),
+				BaseURL:      baseURL,
+				QuotaWindows: []coreauth.QuotaWindow{},
+				apiKey:       strings.TrimSpace(entry.APIKey),
 			})
 		}
 	}

@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -86,5 +87,109 @@ func TestHubStencilKeysAddPersistAndRemove(t *testing.T) {
 	saved, _ := os.ReadFile(configFile)
 	if strings.Contains(string(saved), key) {
 		t.Fatalf("removed key still saved:\n%s", saved)
+	}
+}
+
+func TestHubStencilUsageURL(t *testing.T) {
+	tests := map[string]string{
+		"":                               "https://cloud.stencil.so/v1/usage",
+		"https://cloud.stencil.so":       "https://cloud.stencil.so/v1/usage",
+		"https://cloud.stencil.so/v1":    "https://cloud.stencil.so/v1/usage",
+		"https://cloud.stencil.so/v1/":   "https://cloud.stencil.so/v1/usage",
+		"https://example.test/custom/v1": "https://example.test/custom/v1/usage",
+	}
+	for base, want := range tests {
+		if got := hubStencilUsageURL(base); got != want {
+			t.Errorf("hubStencilUsageURL(%q) = %q, want %q", base, got, want)
+		}
+	}
+}
+
+func TestParseHubStencilUsageWindowsAndPlan(t *testing.T) {
+	body := []byte(`{
+		"windows": {
+			"rolling5h": {"usedFraction": 0.42, "resetsAt": 1800000000, "state": "ok"},
+			"weekly7d":  {"usedFraction": 1.0, "resetsAt": 1800100000, "state": "exhausted"}
+		},
+		"plan": {"name": "OMP Pass", "status": "active"}
+	}`)
+	got, err := parseHubStencilUsage(body, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PlanName != "OMP Pass" || got.PlanStatus != "active" || got.PlanExempt {
+		t.Fatalf("plan = %+v", got)
+	}
+	if len(got.Windows) != 2 {
+		t.Fatalf("windows = %+v, want 2", got.Windows)
+	}
+	short, weekly := got.Windows[0], got.Windows[1]
+	if short.Name != "5h" || short.Weekly || short.Exhausted || short.UsedPercent == nil || *short.UsedPercent != 42 {
+		t.Fatalf("short window = %+v", short)
+	}
+	if short.ResetsAt == nil || short.ResetsAt.Unix() != 1800000000 {
+		t.Fatalf("short reset = %v", short.ResetsAt)
+	}
+	if weekly.Name != "7d" || !weekly.Weekly || !weekly.Exhausted || weekly.UsedPercent == nil || *weekly.UsedPercent != 100 {
+		t.Fatalf("weekly window = %+v", weekly)
+	}
+}
+
+func TestParseHubStencilUsageFallbackToHeaders(t *testing.T) {
+	header := http.Header{}
+	header.Set("stencil-limit-5h-used", "0.25")
+	header.Set("stencil-limit-5h-reset", "1800000000")
+	header.Set("stencil-limit-7d-used", "0.9")
+	header.Set("stencil-limit-7d-reset", "2026-12-26T00:00:00Z")
+	got, err := parseHubStencilUsage([]byte(`{"plan":{"name":"OMP Pass","status":"active","exempt":true}}`), header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.PlanExempt {
+		t.Fatal("plan exempt not parsed")
+	}
+	if len(got.Windows) != 2 {
+		t.Fatalf("windows = %+v, want 2", got.Windows)
+	}
+	if got.Windows[0].Name != "5h" || got.Windows[0].UsedPercent == nil || *got.Windows[0].UsedPercent != 25 {
+		t.Fatalf("5h window = %+v", got.Windows[0])
+	}
+	if got.Windows[1].Name != "7d" || !got.Windows[1].Weekly || got.Windows[1].UsedPercent == nil || *got.Windows[1].UsedPercent != 90 {
+		t.Fatalf("7d window = %+v", got.Windows[1])
+	}
+	if got.Windows[1].ResetsAt == nil || got.Windows[1].ResetsAt.Year() != 2026 {
+		t.Fatalf("7d reset = %v", got.Windows[1].ResetsAt)
+	}
+}
+
+func TestFetchHubStencilUsageRequestAndStatus(t *testing.T) {
+	var gotPath, gotAuth, gotClient string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		gotClient = r.Header.Get("X-Stencil-Client")
+		if r.Header.Get("Authorization") == "Bearer rejected" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"windows":{"rolling5h":{"usedFraction":0.5,"resetsAt":1800000000,"state":"ok"},"weekly7d":{"usedFraction":1,"resetsAt":1800100000,"state":"exhausted"}},"plan":{"name":"OMP Pass","status":"active"}}`))
+	}))
+	defer server.Close()
+
+	got := fetchHubStencilUsage(context.Background(), server.URL+"/v1", "sk-omp-test")
+	if gotPath != "/v1/usage" || gotAuth != "Bearer sk-omp-test" || gotClient != "omp" {
+		t.Fatalf("request = path %q auth %q client %q", gotPath, gotAuth, gotClient)
+	}
+	if got.Health != hubHealthLimited || got.HealthDetail == "" || len(got.Windows) != 2 {
+		t.Fatalf("result = %+v", got)
+	}
+	if got.PlanName != "OMP Pass" || got.PlanStatus != "active" {
+		t.Fatalf("plan = %+v", got)
+	}
+
+	rejected := fetchHubStencilUsage(context.Background(), server.URL+"/v1", "rejected")
+	if rejected.Health != hubHealthSignIn || rejected.HealthDetail != hubStencilUsageRejectedMsg {
+		t.Fatalf("rejected = %+v", rejected)
 	}
 }

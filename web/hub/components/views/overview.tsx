@@ -1,23 +1,71 @@
 "use client";
 
 import { ChevronRight, TriangleAlert } from "lucide-react";
-import type { Usage } from "@/lib/api/hub";
+import type { StencilKey, Usage } from "@/lib/api/hub";
 import { useNow } from "@/lib/hooks/useResource";
 import { useHubData } from "@/lib/hub-context";
 import { accountTitle, healthOf, needsSignIn, PROVIDER_LOGIN } from "@/lib/domain";
 import { compact, percent, relative } from "@/lib/format";
+import { ProviderLinks } from "../provider-links";
 import { estimateAccountCost, estimateUsageCost, formatCacheSaved, formatEstimate, formatUSD, summarizeEstimates, type CostEstimate } from "@/lib/pricing";
 import { useFlow } from "../flow";
 import { AccountQuotaStrip, QuotaAsOf } from "../quota";
 import { Button, Empty, Metric, PageHeading, Panel, StatusDot } from "../ui";
+
+function StencilSubscription({ account, now }: { readonly account: StencilKey; readonly now: number }) {
+  const health = healthOf(account.health ?? "ok");
+  const estimate = estimateAccountCost(account.token_usage, "stencil");
+  const saved = estimate.cacheSaved ?? 0;
+  const hasUsage = (account.token_usage?.requests ?? 0) > 0;
+  return (
+    <li className="px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <StatusDot tone={health.tone} />
+          <span className="break-all font-medium">{account.hint}</span>
+          <span className="shrink-0 text-[12px] text-muted">
+            {account.plan_name ?? "OMP Pass"}
+            {account.plan_status ? ` · ${account.plan_status}` : ""}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-3 text-[11px] text-muted">
+          {health.tone !== "ok" ? <StatusDot tone={health.tone} label={health.label} /> : null}
+          <QuotaAsOf account={account} now={now} />
+          <ProviderLinks provider="stencil" />
+        </div>
+      </div>
+      {account.health_detail ? <p className="mt-1 pl-3.5 text-[12px] text-warn">{account.health_detail}</p> : null}
+      <div className="mt-2 pl-3.5">
+        <AccountQuotaStrip account={account} now={now} />
+      </div>
+      {account.plan_exempt ? <p className="mt-1 pl-3.5 text-[11px] text-muted">Usage on this account is not metered.</p> : null}
+      {hasUsage && estimate.status !== "unavailable" ? (
+        <div className="tnum mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-3.5 text-[11px] text-muted">
+          <span>API-equiv. <span className="font-medium text-fg">{formatEstimate(estimate)}</span></span>
+          {saved > 0 ? <span className="text-ok">saved {formatCacheSaved(estimate)}</span> : null}
+          {estimate.partial ? <span title="Some usage rows have no model name and are excluded.">partial</span> : null}
+          <span title="Estimated at public API list prices from token usage; not your subscription bill.">
+            list price · not billed
+          </span>
+        </div>
+      ) : null}
+    </li>
+  );
+}
 
 export function OverviewView() {
   const hub = useHubData();
   const { start } = useFlow();
   const now = useNow(15_000);
   const urgent = hub.accounts.filter(needsSignIn);
-  const healthy = hub.accounts.filter((a) => a.health === "ok").length;
-  const limited = hub.accounts.filter((a) => a.health === "limited" || (a.quota_windows ?? []).some((w) => w.exhausted));
+  const stencilLimited = hub.stencilKeys.filter(
+    (k) => k.health === "limited" || (k.quota_windows ?? []).some((w) => w.exhausted),
+  );
+  const healthy = hub.accounts.filter((a) => a.health === "ok").length + hub.stencilKeys.filter((k) => (k.health ?? "ok") === "ok").length;
+  const limited = [
+    ...hub.accounts.filter((a) => a.health === "limited" || (a.quota_windows ?? []).some((w) => w.exhausted)),
+    ...stencilLimited,
+  ];
   const nextReset = limited
     .flatMap((a) => (a.quota_windows ?? []).filter((w) => w.exhausted && w.resets_at).map((w) => new Date(w.resets_at as string).getTime()))
     .filter((t) => Number.isFinite(t))
@@ -61,14 +109,16 @@ export function OverviewView() {
     ...hub.metaKeys.map((k) => ({ id: `meta:${k.id}`, label: k.hint, provider: "meta", usage: k.token_usage })),
     ...hub.vercelKeys.map((k) => ({ id: `vercel:${k.id}`, label: k.hint, provider: "vercel", usage: k.token_usage })),
     ...hub.fireworksKeys.map((k) => ({ id: `fireworks:${k.id}`, label: k.hint, provider: "fireworks", usage: k.token_usage })),
-    ...hub.stencilKeys.map((k) => ({ id: `stencil:${k.id}`, label: k.hint, provider: "stencil", usage: k.token_usage })),
     ...hub.compatProviders.map((p) => ({ id: `compat:${p.id}`, label: p.name, provider: p.name, usage: p.token_usage })),
   ];
   const estimates: ReadonlyArray<CostEstimate> = payPerUse.map((entry) => estimateUsageCost(entry.usage, entry.provider));
   const accountEstimates: ReadonlyArray<CostEstimate> = hub.accounts.map((account) =>
     estimateAccountCost(account.token_usage, account.provider),
   );
-  const summary = summarizeEstimates([...accountEstimates, ...estimates]);
+  const stencilEstimates: ReadonlyArray<CostEstimate> = hub.stencilKeys.map((entry) =>
+    estimateAccountCost(entry.token_usage, "stencil"),
+  );
+  const summary = summarizeEstimates([...accountEstimates, ...stencilEstimates, ...estimates]);
   const apiEquivalentLabel = summary.status === "unavailable" ? "—" : formatUSD(summary.usd);
   const apiEquivalentSub =
     summary.status === "unavailable"
@@ -113,7 +163,7 @@ export function OverviewView() {
         />
         <Metric
           label="Health"
-          value={`${healthy}/${hub.accounts.length}`}
+          value={`${healthy}/${hub.accounts.length + hub.stencilKeys.length}`}
           sub={urgent.length ? `${urgent.length} need sign-in` : limited.length ? `${limited.length} rate-limited` : "all accounts OK"}
           className="bg-surface"
         />
@@ -167,7 +217,7 @@ export function OverviewView() {
           <ChevronRight aria-hidden className="size-3.5" />
         </a>
       </div>
-      {hub.accounts.length === 0 ? (
+      {hub.accounts.length === 0 && hub.stencilKeys.length === 0 ? (
         <Empty title="No accounts connected">
           <a href="#subscriptions" className="font-medium text-accent underline underline-offset-2">
             Connect a plan or API key
@@ -210,6 +260,19 @@ export function OverviewView() {
           </ul>
         </Panel>
       )}
+
+      {hub.stencilKeys.length > 0 ? (
+        <>
+          <h2 className="mb-2 mt-6 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">OMP Pass</h2>
+          <Panel>
+            <ul className="divide-y divide-line">
+              {hub.stencilKeys.map((entry) => (
+                <StencilSubscription key={entry.id} account={entry} now={now} />
+              ))}
+            </ul>
+          </Panel>
+        </>
+      ) : null}
 
       {payPerUse.length > 0 ? (
         <>

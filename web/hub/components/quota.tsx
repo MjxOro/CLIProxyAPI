@@ -1,6 +1,6 @@
 "use client";
 
-import type { Account, QuotaWindow } from "@/lib/api/hub";
+import type { QuotaWindow } from "@/lib/api/hub";
 import { splitWindows, toneOfUsage, windowLabel } from "@/lib/domain";
 import { isSet, local, relative } from "@/lib/format";
 import { Meter } from "./ui";
@@ -37,8 +37,16 @@ export function QuotaWindowView({ win, now }: { readonly win: QuotaWindow; reado
   );
 }
 
+type QuotaSubject = {
+  readonly provider?: string | null;
+  readonly quota_windows?: ReadonlyArray<QuotaWindow> | null;
+  readonly quota_observed_at?: string | null;
+  readonly quota_saved?: boolean | null;
+  readonly quota_error?: string | null;
+};
+
 /** "as of 12m ago" / "saved before restart" — one muted line under bars. */
-export function QuotaAsOf({ account, now }: { readonly account: Account; readonly now: number }) {
+export function QuotaAsOf({ account, now }: { readonly account: QuotaSubject; readonly now: number }) {
   if (!isSet(account.quota_observed_at)) return null;
   return (
     <span className="text-[11px] text-muted" title={local(account.quota_observed_at)}>
@@ -49,7 +57,7 @@ export function QuotaAsOf({ account, now }: { readonly account: Account; readonl
 }
 
 /** Compact quota strip for an account row: every window in a responsive grid. */
-export function AccountQuotaStrip({ account, now }: { readonly account: Account; readonly now: number }) {
+export function AccountQuotaStrip({ account, now }: { readonly account: QuotaSubject; readonly now: number }) {
   const { short, long, other } = splitWindows(account);
   const windows = [short, long, ...other].filter((w): w is QuotaWindow => Boolean(w));
   if (windows.length === 0) {
@@ -59,7 +67,9 @@ export function AccountQuotaStrip({ account, now }: { readonly account: Account;
           ? account.quota_error
             ? `Limits unavailable: ${account.quota_error}`
             : "Reading limits from agy on the box…"
-          : "Limits appear after its next request"}
+          : account.quota_error
+            ? `Limits unavailable: ${account.quota_error}`
+            : "Limits appear after its next request"}
       </p>
     );
   }

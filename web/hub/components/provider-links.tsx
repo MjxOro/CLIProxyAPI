@@ -30,7 +30,7 @@ export function ProviderLinks({ provider, className }: { readonly provider: stri
           <ExternalLink aria-hidden className="size-3 shrink-0" />
         </a>
       ) : null}
-      {links?.console ? (
+      {links?.console && links.console.href !== safePlan?.href ? (
         <a
           href={links.console.href}
           target="_blank"

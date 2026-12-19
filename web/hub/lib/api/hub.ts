@@ -120,6 +120,14 @@ export const StencilKeySchema = Schema.Struct({
   base_url: opt(Schema.String),
   auth_id: opt(Schema.String),
   token_usage: opt(UsageSchema),
+  health: opt(Schema.String),
+  health_detail: opt(Schema.String),
+  quota_windows: list(QuotaWindowSchema),
+  quota_observed_at: opt(Schema.String),
+  quota_error: opt(Schema.String),
+  plan_name: opt(Schema.String),
+  plan_status: opt(Schema.String),
+  plan_exempt: opt(Schema.Boolean),
 });
 export type StencilKey = Schema.Schema.Type<typeof StencilKeySchema>;
 

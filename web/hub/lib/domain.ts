@@ -7,6 +7,7 @@ export const PROVIDERS = [
   { id: "codex", label: "ChatGPT / Codex", hint: "ChatGPT Plus / Pro / Team subscription" },
   { id: "kimi", label: "Kimi (kimi.com)", hint: "Kimi subscription" },
   { id: "kimi-ai", label: "Kimi (kimi.ai)", hint: "Kimi.ai subscription" },
+  { id: "stencil", label: "OMP Pass (Stencil Cloud)", hint: "Subscription plan; paste your sk-omp key to connect" },
 ] as const;
 
 /** Provider id reported by an account -> provider id accepted by /oauth/auth-url. */
@@ -76,7 +77,7 @@ export const toneOfUsage = (used: number | null, exhausted: boolean): Tone | "no
   exhausted || (used !== null && used >= 90) ? "bad" : used !== null && used >= 70 ? "warn" : "none";
 
 /** Splits an account's windows into the short (5h) and long (weekly/monthly) columns used by the quota matrix. */
-export function splitWindows(account: Account): { short: QuotaWindow | undefined; long: QuotaWindow | undefined; other: QuotaWindow[] } {
+export function splitWindows(account: { readonly quota_windows?: ReadonlyArray<QuotaWindow> | null }): { short: QuotaWindow | undefined; long: QuotaWindow | undefined; other: QuotaWindow[] } {
   const windows = account.quota_windows ?? [];
   // agy reports gemini-5h / gemini-weekly first; on plans without a Gemini 5-hour bucket its
   // third-party 5-hour bucket fills the 5-hour column. Remaining buckets go under "other".

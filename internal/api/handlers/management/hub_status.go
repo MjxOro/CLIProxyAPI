@@ -163,6 +163,7 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	}
 	for i := range stencilKeys {
 		attachModelPricing(&stencilKeys[i].TokenUsage, hubStencilCompatName)
+		attachHubStencilQuota(c.Request.Context(), &stencilKeys[i])
 	}
 	for i := range compatProviders {
 		attachModelPricing(&compatProviders[i].TokenUsage, compatProviders[i].Name)
