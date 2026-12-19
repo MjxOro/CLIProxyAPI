@@ -1,27 +1,17 @@
 "use client";
 
-import dynamic from "next/dynamic";
-import { Activity, CreditCard, Gauge, KeyRound, LogOut, Moon, MoreHorizontal, RefreshCw, ShieldAlert, Sun, type LucideIcon } from "lucide-react";
+import Link from "next/link";
+import { Activity, CreditCard, Gauge, KeyRound, LogOut, Moon, MoreHorizontal, RefreshCw, Sun, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { errorMessage } from "@/lib/api/client";
-import { useNow } from "@/lib/hooks/useResource";
-import { HubProvider, useHub } from "@/lib/hub-context";
+import { useNow } from "@/lib/hooks/useNow";
+import { useHub } from "@/lib/hub-context";
 import { href, useRoute, type Route } from "@/lib/route";
 import { relative } from "@/lib/format";
 import { FlowPanel, FlowProvider } from "./flow";
 import { LoginCard } from "./login-card";
 import { Button, ErrorNote, Skeleton, cx } from "./ui";
 import { UpdateBanner } from "./update-banner";
-import { KeysView } from "./views/keys";
-import { OverviewView } from "./views/overview";
-import { RejectedView } from "./views/rejected";
-import { SubscriptionsView } from "./views/subscriptions";
-
-// Recharts is only needed on the Usage tab.
-const UsageView = dynamic(() => import("./views/usage").then((m) => m.UsageView), {
-  ssr: false,
-  loading: () => <Skeleton className="h-96" />,
-});
 
 interface NavItem {
   readonly route: Route;
@@ -70,13 +60,13 @@ function OverflowMenu({ rejected }: { readonly rejected: number }) {
         <MoreHorizontal aria-hidden className="size-4" />
       </summary>
       <div className="absolute right-0 z-40 mt-1 w-44 rounded-lg border border-line bg-surface p-1 shadow-lg">
-        <a
+        <Link
           href={href("rejected")}
           className="flex min-h-9 items-center justify-between rounded-md px-2.5 text-[13px] text-fg hover:bg-surface-2"
         >
           Rejected clients
           {rejected > 0 ? <span className="tnum rounded bg-bad/12 px-1.5 text-[11px] font-semibold text-bad">{rejected}</span> : null}
-        </a>
+        </Link>
         {hasKey ? (
           <button
             type="button"
@@ -99,13 +89,13 @@ function TopBar({ rejected }: { readonly rejected: number }) {
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-bg/92 backdrop-blur">
       <div className="mx-auto flex h-12 max-w-6xl items-center gap-3 px-4 md:px-6">
-        <a href={href("overview")} className="flex shrink-0 items-center gap-2 text-[15px] font-semibold tracking-[-0.01em]">
+        <Link href={href("overview")} className="flex shrink-0 items-center gap-2 text-[15px] font-semibold tracking-[-0.01em]">
           <span aria-hidden className="size-2 rounded-full bg-accent" />
           Hub
-        </a>
+        </Link>
         <nav aria-label="Sections" className="hidden min-w-0 items-center gap-0.5 md:flex">
           {NAV.map(({ route: r, label }) => (
-            <a
+            <Link
               key={r}
               href={href(r)}
               aria-current={r === route ? "page" : undefined}
@@ -115,7 +105,7 @@ function TopBar({ rejected }: { readonly rejected: number }) {
               )}
             >
               {label}
-            </a>
+            </Link>
           ))}
         </nav>
         <div className="ml-auto flex items-center gap-0.5">
@@ -131,7 +121,7 @@ function TopBar({ rejected }: { readonly rejected: number }) {
       </div>
       <nav aria-label="Sections" className="flex overflow-x-auto border-t border-line px-2 md:hidden">
         {NAV.map(({ route: r, label, icon: Icon }) => (
-          <a
+          <Link
             key={r}
             href={href(r)}
             aria-current={r === route ? "page" : undefined}
@@ -142,34 +132,16 @@ function TopBar({ rejected }: { readonly rejected: number }) {
           >
             <Icon aria-hidden className="size-4" />
             {label}
-          </a>
+          </Link>
         ))}
       </nav>
     </header>
   );
 }
 
-function View({ route }: { readonly route: Route }): ReactNode {
-  switch (route) {
-    case "overview":
-      return <OverviewView />;
-    case "usage":
-      return <UsageView />;
-    case "subscriptions":
-      return <SubscriptionsView />;
-    case "keys":
-      return <KeysView />;
-    case "rejected":
-      return <RejectedView />;
-  }
-}
-
-function Dashboard() {
+export function DashboardShell({ children }: { readonly children: ReactNode }) {
   const { hub, gate } = useHub();
-  const route = useRoute();
   const rejected = hub.data?.rejected.length ?? 0;
-  // Hidden tabs (Rejected emptied out) fall back to Overview.
-  const active: Route = route === "rejected" && rejected === 0 ? "overview" : route;
 
   if (gate) {
     return (
@@ -203,7 +175,7 @@ function Dashboard() {
         {hub.data ? (
           <FlowProvider>
             <FlowPanel />
-            <View route={active} />
+            {children}
           </FlowProvider>
         ) : hub.error ? null : (
           <div className="grid gap-3" aria-busy="true">
@@ -213,13 +185,5 @@ function Dashboard() {
         )}
       </main>
     </div>
-  );
-}
-
-export function App() {
-  return (
-    <HubProvider>
-      <Dashboard />
-    </HubProvider>
   );
 }

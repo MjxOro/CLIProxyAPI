@@ -1,9 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { ChevronRight, TriangleAlert } from "lucide-react";
 import type { StencilKey, Usage } from "@/lib/api/hub";
-import { useNow } from "@/lib/hooks/useResource";
+import { useNow } from "@/lib/hooks/useNow";
 import { useHubData } from "@/lib/hub-context";
+import { href } from "@/lib/route";
 import { accountTitle, healthOf, needsSignIn, PROVIDER_LOGIN } from "@/lib/domain";
 import { compact, percent, relative } from "@/lib/format";
 import { ProviderLinks } from "../provider-links";
@@ -192,9 +194,9 @@ export function OverviewView() {
                       Sign in again
                     </Button>
                   ) : (
-                    <a href="#subscriptions" className="font-medium text-accent underline underline-offset-2">
+                    <Link href={href("subscriptions")} className="font-medium text-accent underline underline-offset-2">
                       Open accounts
-                    </a>
+                    </Link>
                   )}
                 </li>
               );
@@ -212,16 +214,16 @@ export function OverviewView() {
 
       <div className="mb-2 mt-6 flex items-center justify-between gap-2">
         <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Accounts</h2>
-        <a href="#subscriptions" className="inline-flex items-center gap-0.5 text-[12px] font-medium text-muted hover:text-fg">
+        <Link href={href("subscriptions")} className="inline-flex items-center gap-0.5 text-[12px] font-medium text-muted hover:text-fg">
           Manage
           <ChevronRight aria-hidden className="size-3.5" />
-        </a>
+        </Link>
       </div>
       {hub.accounts.length === 0 && hub.stencilKeys.length === 0 ? (
         <Empty title="No accounts connected">
-          <a href="#subscriptions" className="font-medium text-accent underline underline-offset-2">
+          <Link href={href("subscriptions")} className="font-medium text-accent underline underline-offset-2">
             Connect a plan or API key
-          </a>
+          </Link>
         </Empty>
       ) : (
         <Panel>

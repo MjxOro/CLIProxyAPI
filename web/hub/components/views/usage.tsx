@@ -1,15 +1,16 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, type TooltipContentProps } from "recharts";
 import { errorMessage } from "@/lib/api/client";
-import { isNotFound } from "@/lib/api/errors";
+import { isNotFound, type ApiError } from "@/lib/api/errors";
 import { fetchHistory, RANGES, type History, type Point, type Range, type Series } from "@/lib/api/history";
 import type { CompatProvider } from "@/lib/api/hub";
 import { accountTitle } from "@/lib/domain";
 import { compact } from "@/lib/format";
-import { useResource } from "@/lib/hooks/useResource";
 import { useHubData } from "@/lib/hub-context";
+import { apiQueryFn, queryKeys } from "@/lib/query";
 import { Card, Empty, ErrorNote, PageHeading, SectionTitle, Skeleton, cx } from "../ui";
 
 type Group = "accounts" | "machines";
@@ -299,7 +300,11 @@ export function UsageView() {
   const [range, setRange] = useState<Range>("7d");
   const [group, setGroup] = useState<Group>("accounts");
   const [kindId, setKindId] = useState<TokenKind>("io");
-  const history = useResource(() => fetchHistory(range), [range], { pollMs: 60_000 });
+  const history = useQuery<History, ApiError>({
+    queryKey: queryKeys.history(range),
+    queryFn: () => apiQueryFn(fetchHistory(range)),
+    refetchInterval: 60_000,
+  });
   const kind = TOKEN_KINDS.find((k) => k.id === kindId) ?? TOKEN_KINDS[0]!;
 
   const named = useMemo<ReadonlyArray<Named>>(() => {
@@ -370,7 +375,7 @@ export function UsageView() {
   }, [named]);
 
   let body;
-  if (history.error && isNotFound(history.error)) {
+  if (isNotFound(history.error ?? undefined)) {
     body = <Empty title="Usage history is not available yet">This hub does not serve usage history yet. Totals since tracking started are on the Overview and Subscriptions tabs.</Empty>;
   } else if (history.error && !data) {
     body = <ErrorNote>Could not load usage history: {errorMessage(history.error)}</ErrorNote>;

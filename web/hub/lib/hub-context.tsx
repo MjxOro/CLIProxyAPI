@@ -1,12 +1,24 @@
 "use client";
 
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { clearKey, loadKey, saveKey } from "./api/auth";
 import { errorMessage } from "./api/client";
+import type { ApiError } from "./api/errors";
 import { fetchHub, type Hub } from "./api/hub";
-import { useResource, type Resource } from "./hooks/useResource";
+import { apiQueryFn, queryKeys } from "./query";
 
 export const REFRESH_MS = 30_000;
+
+export interface Resource<A> {
+  readonly data: A | undefined;
+  readonly error: ApiError | undefined;
+  /** True while a request is in flight (data from the previous request stays available). */
+  readonly loading: boolean;
+  readonly refresh: () => void;
+  /** Epoch ms of the last successful load, 0 before the first one. */
+  readonly updatedAt: number;
+}
 
 interface HubContext {
   readonly hub: Resource<Hub>;
@@ -22,14 +34,24 @@ const Context = createContext<HubContext | undefined>(undefined);
 export function HubProvider({ children }: { readonly children: ReactNode }) {
   const [hasKey, setHasKey] = useState(false);
   const [gate, setGate] = useState<{ message: string } | undefined>(undefined);
+  const queryClient = useQueryClient();
 
-  // Must be declared before useResource so the stored key is in place for its first request.
+  // Must be declared before useQuery so the stored key is in place for its first request.
   useEffect(() => {
     setHasKey(Boolean(loadKey()));
   }, []);
 
-  const hub = useResource(() => fetchHub, [], { pollMs: REFRESH_MS, refreshOnVisible: true });
-  const { error, data, refresh } = hub;
+  const query = useQuery<Hub, ApiError>({
+    queryKey: queryKeys.hub,
+    queryFn: () => apiQueryFn(fetchHub),
+    refetchInterval: REFRESH_MS,
+    refetchOnWindowFocus: true,
+  });
+  const { error, data } = query;
+
+  const refresh = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.hub });
+  }, [queryClient]);
 
   useEffect(() => {
     if (error?._tag === "Unauthorized") {
@@ -62,6 +84,17 @@ export function HubProvider({ children }: { readonly children: ReactNode }) {
     setHasKey(false);
     refresh();
   }, [refresh]);
+
+  const hub = useMemo<Resource<Hub>>(
+    () => ({
+      data,
+      error: error ?? undefined,
+      loading: query.isFetching,
+      refresh,
+      updatedAt: query.dataUpdatedAt,
+    }),
+    [data, error, query.isFetching, query.dataUpdatedAt, refresh],
+  );
 
   const value = useMemo(() => ({ hub, hasKey, gate, submitKey, forgetKey }), [hub, hasKey, gate, submitKey, forgetKey]);
   return <Context value={value}>{children}</Context>;

@@ -1,13 +1,15 @@
 "use client";
 
 import { ChevronDown, Plus, Trash2, X } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import * as Result from "effect/Result";
-import { errorMessage, run } from "@/lib/api/client";
+import { errorMessage } from "@/lib/api/client";
 import type { Machine } from "@/lib/api/hub";
 import { createMachine, revokeMachine, type CreatedKey } from "@/lib/api/machines";
-import { useNow } from "@/lib/hooks/useResource";
+import { useNow } from "@/lib/hooks/useNow";
+import type { ApiError } from "@/lib/api/errors";
 import { useHub, useHubData } from "@/lib/hub-context";
+import { apiQueryFn } from "@/lib/query";
 import { compact, isSet, local, relative } from "@/lib/format";
 import { envBlock, setupScript } from "@/lib/setup-script";
 import { Button, Card, Code, CopyButton, Empty, ErrorNote, Input, PageHeading, Panel, StatusDot } from "../ui";
@@ -65,18 +67,20 @@ function KeyResult({ created, onDone }: { readonly created: CreatedKey; readonly
 
 function KeyRow({ machine, now, onError }: { readonly machine: Machine; readonly now: number; readonly onError: (message: string) => void }) {
   const { hub } = useHub();
-  const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   const seen = isSet(machine.last_seen);
-  const revoke = async () => {
-    if (!window.confirm(`Revoke ${machine.key}? Anything using it stops working immediately.`)) return;
-    setBusy(true);
-    const result = await run(revokeMachine(machine.id));
-    setBusy(false);
-    if (Result.isSuccess(result)) {
+  const revokeMutation = useMutation<unknown, ApiError, void>({
+    mutationFn: () => apiQueryFn(revokeMachine(machine.id)),
+    onSuccess: () => {
       onError("");
       hub.refresh();
-    } else onError(`Revoke failed: ${errorMessage(result.failure)}`);
+    },
+    onError: (failure) => onError(`Revoke failed: ${errorMessage(failure)}`),
+  });
+  const busy = revokeMutation.isPending;
+  const revoke = async () => {
+    if (!window.confirm(`Revoke ${machine.key}? Anything using it stops working immediately.`)) return;
+    revokeMutation.mutate();
   };
   return (
     <li className="px-4 py-2.5">
@@ -115,24 +119,27 @@ export function KeysView() {
   const { hub: resource } = useHub();
   const now = useNow(15_000);
   const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<CreatedKey | undefined>(() => pendingKey);
 
-  const create = async (event: FormEvent) => {
-    event.preventDefault();
-    setBusy(true);
-    const result = await run(createMachine(name.trim().toLowerCase()));
-    setBusy(false);
-    if (Result.isSuccess(result)) {
-      pendingKey = result.success;
-      setCreated(result.success);
+  const createMutation = useMutation<CreatedKey, ApiError, string>({
+    mutationFn: (keyName) => apiQueryFn(createMachine(keyName)),
+    onSuccess: (createdKey) => {
+      pendingKey = createdKey;
+      setCreated(createdKey);
       setName("");
       setError("");
       setCreating(false);
       resource.refresh();
-    } else setError(`Could not create the key: ${errorMessage(result.failure)}`);
+    },
+    onError: (failure) => setError(`Could not create the key: ${errorMessage(failure)}`),
+  });
+  const busy = createMutation.isPending;
+
+  const create = async (event: FormEvent) => {
+    event.preventDefault();
+    createMutation.mutate(name.trim().toLowerCase());
   };
 
   return (

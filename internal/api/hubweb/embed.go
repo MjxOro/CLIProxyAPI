@@ -17,8 +17,15 @@ var site, _ = fs.Sub(files, "dist")
 // FS returns the exported site rooted at dist/.
 func FS() fs.FS { return site }
 
-// Built reports whether the dashboard was built into this binary.
+// Built reports whether the multi-route app was built into this binary: both the
+// public landing page (index.html) and the dashboard entry (hub/index.html) must
+// be present in the embedded dist.
 func Built() bool {
-	_, errStat := fs.Stat(site, "index.html")
-	return errStat == nil
+	for _, name := range []string{"index.html", "hub/index.html"} {
+		info, errStat := fs.Stat(site, name)
+		if errStat != nil || info.IsDir() {
+			return false
+		}
+	}
+	return true
 }

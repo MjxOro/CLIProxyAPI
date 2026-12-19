@@ -1,16 +1,18 @@
 "use client";
 
 import { ChevronDown, LogIn, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
 import { useState, type FormEvent, type ReactNode } from "react";
-import * as Result from "effect/Result";
-import { errorMessage, run } from "@/lib/api/client";
+import { errorMessage } from "@/lib/api/client";
+import type { ApiError } from "@/lib/api/errors";
 import { addFireworksKey, removeFireworksKey } from "@/lib/api/fireworks";
 import { addGeminiKey, removeGeminiKey } from "@/lib/api/gemini";
 import { addMetaKey, removeMetaKey } from "@/lib/api/meta";
 import { addStencilKey, removeStencilKey } from "@/lib/api/stencil";
 import { addVercelKey, removeVercelKey } from "@/lib/api/vercel";
 import { resetCooldown, type Account, type CompatProvider, type FireworksKey, type GeminiKey, type MetaKey, type StencilKey, type VercelKey } from "@/lib/api/hub";
-import { useNow } from "@/lib/hooks/useResource";
+import { useNow } from "@/lib/hooks/useNow";
+import { apiQueryFn } from "@/lib/query";
 import { useHub, useHubData } from "@/lib/hub-context";
 import { accountTitle, healthOf, needsSignIn, providerLabel, PROVIDER_LOGIN, PROVIDERS } from "@/lib/domain";
 import { relative } from "@/lib/format";
@@ -58,24 +60,25 @@ const KEY_KINDS: Readonly<Record<KeyKind, { readonly label: string; readonly id:
 
 function KeyRow({ kind, entry, onError }: { readonly kind: KeyKind; readonly entry: GeminiKey | MetaKey | VercelKey | FireworksKey; readonly onError: (message: string) => void }) {
   const { hub } = useHub();
-  const [busy, setBusy] = useState(false);
-  const remove = async () => {
-    if (!window.confirm(`Remove this ${KEY_KINDS[kind].label} (${entry.hint})? Its models stop working immediately.`)) return;
-    setBusy(true);
-    const effect =
+  const removeMutation = useMutation<unknown, ApiError, void>({
+    mutationFn: () =>
       kind === "gemini"
-        ? removeGeminiKey(entry.id)
+        ? apiQueryFn(removeGeminiKey(entry.id))
         : kind === "meta"
-          ? removeMetaKey(entry.id)
+          ? apiQueryFn(removeMetaKey(entry.id))
           : kind === "vercel"
-            ? removeVercelKey(entry.id)
-            : removeFireworksKey(entry.id);
-    const result = await run(effect);
-    setBusy(false);
-    if (Result.isSuccess(result)) {
+            ? apiQueryFn(removeVercelKey(entry.id))
+            : apiQueryFn(removeFireworksKey(entry.id)),
+    onSuccess: () => {
       onError("");
       hub.refresh();
-    } else onError(`Remove failed: ${errorMessage(result.failure)}`);
+    },
+    onError: (failure) => onError(`Remove failed: ${errorMessage(failure)}`),
+  });
+  const busy = removeMutation.isPending;
+  const remove = async () => {
+    if (!window.confirm(`Remove this ${KEY_KINDS[kind].label} (${entry.hint})? Its models stop working immediately.`)) return;
+    removeMutation.mutate();
   };
   return (
     <li className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3">
@@ -98,20 +101,22 @@ function KeyRow({ kind, entry, onError }: { readonly kind: KeyKind; readonly ent
 /** One OMP Pass subscription row: live Stencil Cloud quota windows, plan status and API-equivalent usage. */
 function StencilSubscriptionRow({ entry, now, onError }: { readonly entry: StencilKey; readonly now: number; readonly onError: (message: string) => void }) {
   const { hub } = useHub();
-  const [busy, setBusy] = useState(false);
   const health = healthOf(entry.health ?? "ok");
   const estimate = estimateAccountCost(entry.token_usage, "stencil");
   const saved = estimate.cacheSaved ?? 0;
   const hasUsage = (entry.token_usage?.requests ?? 0) > 0;
-  const remove = async () => {
-    if (!window.confirm(`Remove this OMP Pass (${entry.hint})? Its models and Spotlight stop working immediately.`)) return;
-    setBusy(true);
-    const result = await run(removeStencilKey(entry.id));
-    setBusy(false);
-    if (Result.isSuccess(result)) {
+  const removeMutation = useMutation<unknown, ApiError, void>({
+    mutationFn: () => apiQueryFn(removeStencilKey(entry.id)),
+    onSuccess: () => {
       onError("");
       hub.refresh();
-    } else onError(`Remove failed: ${errorMessage(result.failure)}`);
+    },
+    onError: (failure) => onError(`Remove failed: ${errorMessage(failure)}`),
+  });
+  const busy = removeMutation.isPending;
+  const remove = async () => {
+    if (!window.confirm(`Remove this OMP Pass (${entry.hint})? Its models and Spotlight stop working immediately.`)) return;
+    removeMutation.mutate();
   };
   return (
     <li className="px-4 py-3">
@@ -164,20 +169,20 @@ function StencilSubscriptionRow({ entry, now, onError }: { readonly entry: Stenc
 function StencilConnectForm({ onClose, onError }: { readonly onClose: () => void; readonly onError: (message: string) => void }) {
   const { hub } = useHub();
   const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
-  const add = async (event: FormEvent) => {
-    event.preventDefault();
-    setBusy(true);
-    const result = await run(addStencilKey(key.trim()));
-    setBusy(false);
-    if (Result.isSuccess(result)) {
+  const addMutation = useMutation<unknown, ApiError, string>({
+    mutationFn: (value) => apiQueryFn(addStencilKey(value)),
+    onSuccess: () => {
       setKey("");
       onError("");
       onClose();
       hub.refresh();
-    } else {
-      onError(`Could not add the OMP Pass: ${errorMessage(result.failure)}`);
-    }
+    },
+    onError: (failure) => onError(`Could not add the OMP Pass: ${errorMessage(failure)}`),
+  });
+  const busy = addMutation.isPending;
+  const add = async (event: FormEvent) => {
+    event.preventDefault();
+    addMutation.mutate(key.trim());
   };
   return (
     <form onSubmit={(e) => void add(e)} className="mt-4 grid gap-2 border-t border-line pt-4">
@@ -231,7 +236,6 @@ function AccountRow({ account, now }: { readonly account: Account; readonly now:
   const { start } = useFlow();
   const { hub } = useHub();
   const [expanded, setExpanded] = useState(false);
-  const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState("");
   const health = healthOf(account.health);
   const loginProvider = PROVIDER_LOGIN[account.provider];
@@ -241,15 +245,19 @@ function AccountRow({ account, now }: { readonly account: Account; readonly now:
   const hasUsage = (account.token_usage?.requests ?? 0) > 0;
   const saved = estimate.cacheSaved ?? 0;
 
-  const reset = async () => {
-    if (!account.auth_index) return;
-    setResetting(true);
-    const result = await run(resetCooldown(account.auth_index));
-    setResetting(false);
-    if (Result.isSuccess(result)) {
+  const resetMutation = useMutation<unknown, ApiError, string>({
+    mutationFn: (authIndex) => apiQueryFn(resetCooldown(authIndex)),
+    onSuccess: () => {
       hub.refresh();
       setResetError("");
-    } else setResetError(`Reset failed: ${errorMessage(result.failure)}`);
+    },
+    onError: (failure) => setResetError(`Reset failed: ${errorMessage(failure)}`),
+  });
+  const resetting = resetMutation.isPending;
+
+  const reset = async () => {
+    if (!account.auth_index) return;
+    resetMutation.mutate(account.auth_index);
   };
 
   return (
@@ -321,30 +329,30 @@ function ConnectPanel({ onClose, onError }: { readonly onClose: () => void; read
   const [stencilOpen, setStencilOpen] = useState(false);
   const [keyKind, setKeyKind] = useState<KeyKind | null>(null);
   const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
 
-  const add = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!keyKind) return;
-    setBusy(true);
-    const effect =
-      keyKind === "meta"
-        ? addMetaKey(key.trim())
-        : keyKind === "vercel"
-          ? addVercelKey(key.trim())
-          : keyKind === "fireworks"
-            ? addFireworksKey(key.trim())
-            : addGeminiKey(key.trim());
-    const result = await run(effect);
-    setBusy(false);
-    if (Result.isSuccess(result)) {
+  const addMutation = useMutation<unknown, ApiError, { kind: KeyKind; value: string }>({
+    mutationFn: ({ kind, value }) =>
+      kind === "meta"
+        ? apiQueryFn(addMetaKey(value))
+        : kind === "vercel"
+          ? apiQueryFn(addVercelKey(value))
+          : kind === "fireworks"
+            ? apiQueryFn(addFireworksKey(value))
+            : apiQueryFn(addGeminiKey(value)),
+    onSuccess: () => {
       setKey("");
       onError("");
       setKeyKind(null);
       hub.refresh();
-    } else {
-      onError(`Could not add the ${KEY_KINDS[keyKind].label}: ${errorMessage(result.failure)}`);
-    }
+    },
+    onError: (failure, variables) => onError(`Could not add the ${KEY_KINDS[variables.kind].label}: ${errorMessage(failure)}`),
+  });
+  const busy = addMutation.isPending;
+
+  const add = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!keyKind) return;
+    addMutation.mutate({ kind: keyKind, value: key.trim() });
   };
 
   return (

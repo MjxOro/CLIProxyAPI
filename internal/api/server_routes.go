@@ -75,6 +75,9 @@ func (s *Server) setupRoutes() {
 	s.engine.GET("/hub.html", s.redirectToHub)
 	s.engine.GET("/hub", s.redirectToHub)
 	s.engine.GET("/hub/*filepath", s.serveHubPage)
+	s.engine.GET("/version.json", s.serveHubVersion)
+	s.engine.GET("/_next/*filepath", s.serveHubNextAsset)
+	s.engine.GET("/icon.svg", s.serveHubIcon)
 	openaiHandlers := openai.NewOpenAIAPIHandler(s.handlers)
 	geminiHandlers := gemini.NewGeminiAPIHandler(s.handlers)
 	claudeCodeHandlers := claude.NewClaudeCodeAPIHandler(s.handlers)
@@ -159,18 +162,9 @@ func (s *Server) setupRoutes() {
 		v1beta.GET("/models/*action", s.geminiGetHandler(geminiHandlers))
 	}
 
-	// Root endpoint
-	s.engine.GET("/", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{
-			"message": "CLI Proxy API Server",
-			"endpoints": []string{
-				"POST /v1/chat/completions",
-				"POST /v1/completions",
-				"GET|POST /v1/spotlight",
-				"GET /v1/models",
-			},
-		})
-	})
+	// Root endpoint: public landing page when the hub app is built, else server info.
+	s.engine.GET("/", s.serveRoot)
+	s.engine.HEAD("/", s.serveRoot)
 
 	// OAuth callback endpoints (reuse main server port)
 	// These endpoints receive provider redirects and persist

@@ -1,11 +1,13 @@
 "use client";
 
 import { ExternalLink } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import * as Result from "effect/Result";
-import { cancelAgyLogin, fetchAgy, fetchAgyLogin, startAgyLogin, submitAgyCode, type AgyLogin } from "@/lib/api/agy";
+import { cancelAgyLogin, fetchAgy, fetchAgyLogin, startAgyLogin, submitAgyCode, type AgyLogin, type AgyStatus } from "@/lib/api/agy";
 import { errorMessage, run } from "@/lib/api/client";
-import { useResource } from "@/lib/hooks/useResource";
+import type { ApiError } from "@/lib/api/errors";
+import { apiQueryFn, queryKeys } from "@/lib/query";
 import { Button, Card, CopyButton, ErrorNote, Input, LinkButton, Pill, Skeleton } from "./ui";
 
 const ACTIVE = ["starting", "waiting_code", "verifying"];
@@ -105,12 +107,20 @@ interface AgyCardProps {
 /** agy status and sign-in flow. Shared by Subscriptions and Agents. */
 export function AgyCard({ title, subtitle, signal = 0 }: AgyCardProps) {
   // Slow on the hub side (runs `agy models`): loaded once per visit, refreshed by hand, never polled.
-  const agy = useResource(() => fetchAgy, []);
+  const queryClient = useQueryClient();
+  const agy = useQuery<AgyStatus, ApiError>({
+    queryKey: queryKeys.agy,
+    queryFn: () => apiQueryFn(fetchAgy),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  });
   const [login, setLogin] = useState<AgyLogin | undefined>(undefined);
   const [startError, setStartError] = useState("");
   const [starting, setStarting] = useState(false);
   const status = agy.data;
-  const refreshStatus = agy.refresh;
+  const refreshStatus = () => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.agy });
+  };
 
   // Resume a login already in progress on the hub.
   const resumed = status?.login;
@@ -175,7 +185,7 @@ export function AgyCard({ title, subtitle, signal = 0 }: AgyCardProps) {
               {signedIn ? "Sign in again" : "Sign in"}
             </Button>
           ) : null}
-          <Button busy={agy.loading} onClick={agy.refresh}>
+          <Button busy={agy.isFetching} onClick={refreshStatus}>
             Check status
           </Button>
         </div>

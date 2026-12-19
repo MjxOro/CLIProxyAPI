@@ -3,8 +3,12 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Hub",
-  robots: { index: false, follow: false },
+  title: {
+    default: "CLIProxyAPI Hub",
+    template: "%s · CLIProxyAPI Hub",
+  },
+  description:
+    "One endpoint for Claude, Codex, Gemini, OpenCode and agents: subscription routing, per-machine API keys, and a usage and quota dashboard for your self-hosted CLIProxyAPI hub.",
 };
 
 export const viewport: Viewport = {

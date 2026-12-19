@@ -8,14 +8,16 @@ flowchart LR
   client[Claude Code / Codex / agents] -- "API key" --> traefik
   browser[Browser / phone] --> traefik
   traefik[Traefik :443] -- "/v1, /backend-api, /openai, /healthz" --> hub[cliproxy-hub :8317]
+  traefik -- "/, /_next/, /icon.svg" --> hub
   traefik -- "everything else + X-Management-Gate" --> auth[oauth2-proxy :4180]
   auth -- "Google login, allowlisted email" --> hub
 ```
 
 | Path | Who can use it |
 | --- | --- |
+| `/`, `/_next/*`, `/icon.svg` | Public landing page and its static assets (no gate header) |
 | `/v1/*`, `/v1beta/*`, `/backend-api/*`, `/openai/*` | Anything with an API key from the dashboard |
-| `/hub/`, `/management.html`, `/v8/management/*`, everything else | A Google account listed in `allowed-emails.txt` |
+| `/hub/*`, `/hub.html`, `/management.html`, `/v8/management/*`, everything else | A Google account listed in `allowed-emails.txt` |
 | `127.0.0.1:8317` on the host | Local clients; API key or management key as usual |
 
 Traefik adds `X-Management-Gate: <MANAGEMENT_GATE_SECRET>` only on the oauth2-proxy
@@ -87,7 +89,7 @@ runs that CLI's own `update`; a CLI missing from `~/.local/bin` is skipped). Upd
 
 ## Day to day
 
-Open `https://<HUB_HOST>/` (it redirects to the dashboard at `/hub/`), sign in with Google, then
+Open `https://<HUB_HOST>/` for the public landing page (or go straight to the dashboard at `/hub/`), sign in with Google, then
 use its sections (Overview with every account's 5-hour and weekly limits side by side, Usage
 with hourly and daily charts per account and machine, Subscriptions, Agents, API keys):
 

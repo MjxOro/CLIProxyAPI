@@ -1,6 +1,6 @@
 "use client";
 
-import { useNow } from "@/lib/hooks/useResource";
+import { useNow } from "@/lib/hooks/useNow";
 import { useHubData } from "@/lib/hub-context";
 import { local, relative } from "@/lib/format";
 import { Card, PageHeading } from "../ui";

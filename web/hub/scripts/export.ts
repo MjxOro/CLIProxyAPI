@@ -48,7 +48,10 @@ async function main(): Promise<void> {
     rmSync(stage, { recursive: true, force: true });
     cpSync(out, stage, { recursive: true });
     if (!existsSync(join(stage, ".gitkeep"))) writeFileSync(join(stage, ".gitkeep"), "");
-    writeFileSync(join(stage, "version.json"), JSON.stringify({ build }) + "\n");
+    const version = JSON.stringify({ build }) + "\n";
+    mkdirSync(join(stage, "hub"), { recursive: true });
+    writeFileSync(join(stage, "version.json"), version);
+    writeFileSync(join(stage, "hub", "version.json"), version);
 
     let movedOld = false;
     if (existsSync(dist)) {

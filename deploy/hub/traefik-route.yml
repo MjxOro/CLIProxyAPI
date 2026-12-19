@@ -3,10 +3,12 @@
 # the gate value to MANAGEMENT_GATE_SECRET from deploy/hub/.env.
 #
 # Model API paths go straight to the proxy, which checks the API key; Claude Code, Codex
-# and agents cannot complete a browser sign-in. Everything else (dashboard, management
-# panel and API, provider sign-in) goes through oauth2-proxy, which requires a Google
-# login by an allowlisted address. Only that route adds the gate header, which tells the
-# proxy the request is already authorized; the API route strips any client-sent copy.
+# and agents cannot complete a browser sign-in. The public landing page (/, /_next/ assets
+# and /icon.svg) is also served by the proxy without oauth2-proxy and strips any client
+# sent gate header. Everything else (dashboard /hub/*, management panel and API, provider
+# sign-in) goes through oauth2-proxy, which requires a Google login by an allowlisted
+# address. Only the cliproxy-ui route adds the gate header, which tells the proxy the
+# request is already authorized; all other routes strip any client-sent copy.
 http:
   routers:
     cliproxy-api:
@@ -19,16 +21,18 @@ http:
       service: cliproxy-api
       tls:
         certResolver: letsencrypt
+    # Public landing page and root Next.js assets; never uses cliproxy-add-gate.
     cliproxy-home:
-      rule: "Host(`cliproxy.example.com`) && Path(`/`)"
+      rule: "Host(`cliproxy.example.com`) && (Path(`/`) || PathPrefix(`/_next/`) || Path(`/icon.svg`))"
       priority: 50
       entryPoints:
         - websecure
       middlewares:
-        - cliproxy-home-redirect
-      service: cliproxy-auth
+        - cliproxy-strip-gate
+      service: cliproxy-api
       tls:
         certResolver: letsencrypt
+    # Dashboard, management API and provider sign-in go through oauth2-proxy.
     cliproxy-ui:
       rule: "Host(`cliproxy.example.com`)"
       priority: 10
@@ -51,10 +55,6 @@ http:
       redirectScheme:
         scheme: https
         permanent: true
-    cliproxy-home-redirect:
-      redirectRegex:
-        regex: "^https://([^/]+)/$"
-        replacement: "https://${1}/hub.html"
     cliproxy-add-gate:
       headers:
         customRequestHeaders:
