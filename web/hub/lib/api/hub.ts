@@ -113,8 +113,12 @@ export const FireworksKeySchema = Schema.Struct({
   base_url: opt(Schema.String),
   auth_id: opt(Schema.String),
   token_usage: opt(UsageSchema),
+  health: opt(Schema.String),
+  health_detail: opt(Schema.String),
   plan_name: opt(Schema.String),
+  plan_status: opt(Schema.String),
   plan_price_usd: opt(Schema.Number),
+  disabled: opt(Schema.Boolean),
 });
 export type FireworksKey = Schema.Schema.Type<typeof FireworksKeySchema>;
 

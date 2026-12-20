@@ -926,7 +926,52 @@ func buildOpenAICompatibilityConfigModels(compat *config.OpenAICompatibility) []
 		}
 		return nil
 	}
+	if isFireworksCompat(compat) {
+		return appendFireworksStaticAutoModel(compat, staticModels)
+	}
 	return staticModels
+}
+
+// appendFireworksStaticAutoModel guarantees static Fireworks configs still
+// expose canonical Nexus Auto without mutating compat.Models or duplicating an
+// explicit auto entry. A configured prefix is applied later by
+// applyModelPrefixes, so the auto entry stays unprefixed in that case; without
+// a prefix the live config shape expects the fireworks/auto alias.
+func appendFireworksStaticAutoModel(compat *config.OpenAICompatibility, staticModels []*ModelInfo) []*ModelInfo {
+	if len(staticModels) == 0 || hasExplicitFireworksAutoModel(staticModels) {
+		return staticModels
+	}
+	autoModel := fireworksAutoModel(compat.Name, nil)
+	if strings.TrimSpace(compat.Prefix) == "" {
+		autoModel.ID = fireworksCompatName + "/" + autoModel.ID
+	}
+	out := make([]*ModelInfo, 0, len(staticModels)+1)
+	out = append(out, staticModels...)
+	out = append(out, autoModel)
+	return out
+}
+
+func hasExplicitFireworksAutoModel(models []*ModelInfo) bool {
+	for _, model := range models {
+		if model == nil {
+			continue
+		}
+		if isFireworksAutoIdentifier(model.ID) || isFireworksAutoIdentifier(model.MetadataModelID) {
+			return true
+		}
+	}
+	return false
+}
+
+func isFireworksAutoIdentifier(value string) bool {
+	trimmed := strings.TrimSpace(strings.ToLower(value))
+	if trimmed == "" {
+		return false
+	}
+	if trimmed == fireworksAutoShortID || trimmed == fireworksCompatName+"/"+fireworksAutoShortID {
+		return true
+	}
+	return strings.HasSuffix(trimmed, "/"+fireworksAutoShortID)
 }
 
 func normalizeCompatConfigModalities(raw []string) []string {

@@ -6,6 +6,7 @@ import { cx } from "./ui";
 const PLAN_LINKS: Readonly<Record<string, { readonly label: string; readonly href: string }>> = {
   "google-ai-ultra": { label: "Google AI Ultra plan", href: "https://ai.dev/ultra" },
   stencil: { label: "OMP Pass plan", href: "https://omp.sh/" },
+  fireworks: { label: "Fireworks Nexus plan", href: "https://nexus.fireworks.ai/plans" },
 };
 
 /**

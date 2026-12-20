@@ -128,6 +128,7 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	metaKeys := hubMetaKeys(h.cfg.MetaKey)
 	vercelKeys := hubVercelKeys(h.cfg.OpenAICompatibility)
 	fireworksKeys := hubFireworksKeys(h.cfg.OpenAICompatibility)
+	recordHubFireworksPlanPresence(fireworksKeys)
 	stencilKeys := hubStencilKeys(h.cfg.OpenAICompatibility)
 	compatProviders := hubCompatProviders(h.cfg.OpenAICompatibility, auths, activity.Accounts)
 	h.mu.Unlock()
@@ -150,12 +151,21 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	}, auths, func(auth *coreauth.Auth) bool {
 		return strings.EqualFold(strings.TrimSpace(auth.Attributes["compat_name"]), hubVercelCompatName)
 	}, activity.Accounts, "openai-compatibility:vercel:")
-	attachHubKeyUsage(fireworksKeys, func(k *hubFireworksKey) string { return k.ID }, func(k *hubFireworksKey, authID string, usage hubstats.TokenUsage) {
+	attachHubKeyUsageWithPrefixes(fireworksKeys, func(k *hubFireworksKey) string { return k.ID }, func(k *hubFireworksKey, authID string, usage hubstats.TokenUsage) {
 		k.AuthID = authID
 		k.TokenUsage = usage
 	}, auths, func(auth *coreauth.Auth) bool {
 		return isHubFireworksCompatName(auth.Attributes["compat_name"])
-	}, activity.Accounts, "openai-compatibility:fireworks:")
+	}, activity.Accounts, func(k *hubFireworksKey) []string {
+		if k.legacyPrefix == "" {
+			return nil
+		}
+		prefixes := []string{k.legacyPrefix}
+		if strings.EqualFold(strings.TrimSpace(k.compatName), hubFireworksNexusCompatName) {
+			prefixes = append(prefixes, "openai-compatibility:"+hubFireworksNexusCompatName+":")
+		}
+		return prefixes
+	})
 	attachHubKeyUsage(stencilKeys, func(k *hubStencilKey) string { return k.ID }, func(k *hubStencilKey, authID string, usage hubstats.TokenUsage) {
 		k.AuthID = authID
 		k.TokenUsage = usage
@@ -173,6 +183,7 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	}
 	for i := range fireworksKeys {
 		attachModelPricing(&fireworksKeys[i].TokenUsage, hubFireworksCompatName)
+		attachHubFireworksPlan(c.Request.Context(), &fireworksKeys[i])
 		if price, ok := planPrices[fireworksKeys[i].ID]; ok {
 			p := price
 			fireworksKeys[i].PlanPriceUSD = &p
@@ -455,6 +466,24 @@ func attachHubKeyUsage[K any](
 	accounts map[string]hubstats.TokenUsage,
 	legacyPrefix string,
 ) {
+	attachHubKeyUsageWithPrefixes(keys, keyID, setUsage, auths, matchAuth, accounts, func(*K) []string {
+		if legacyPrefix == "" {
+			return nil
+		}
+		return []string{legacyPrefix}
+	})
+}
+
+// attachHubKeyUsageWithPrefixes is attachHubKeyUsage with per-key legacy prefixes.
+func attachHubKeyUsageWithPrefixes[K any](
+	keys []K,
+	keyID func(*K) string,
+	setUsage func(*K, string, hubstats.TokenUsage),
+	auths []*coreauth.Auth,
+	matchAuth func(*coreauth.Auth) bool,
+	accounts map[string]hubstats.TokenUsage,
+	legacyPrefixes func(*K) []string,
+) {
 	if len(keys) == 0 {
 		return
 	}
@@ -486,15 +515,26 @@ func attachHubKeyUsage[K any](
 			claimed[authID] = struct{}{}
 			usage = mergeTokenUsage(usage, accounts[authID])
 		}
-		if len(keys) == 1 && legacyPrefix != "" {
-			prefix := strings.ToLower(legacyPrefix)
-			for accountID, accountUsage := range accounts {
-				if _, seen := claimed[accountID]; seen {
-					continue
+		if len(keys) == 1 && legacyPrefixes != nil {
+			var prefixes []string
+			for _, legacyPrefix := range legacyPrefixes(&keys[i]) {
+				if trimmed := strings.ToLower(strings.TrimSpace(legacyPrefix)); trimmed != "" {
+					prefixes = append(prefixes, trimmed)
 				}
-				if strings.HasPrefix(strings.ToLower(accountID), prefix) {
-					claimed[accountID] = struct{}{}
-					usage = mergeTokenUsage(usage, accountUsage)
+			}
+			if len(prefixes) > 0 {
+				for accountID, accountUsage := range accounts {
+					if _, seen := claimed[accountID]; seen {
+						continue
+					}
+					lowerID := strings.ToLower(accountID)
+					for _, prefix := range prefixes {
+						if strings.HasPrefix(lowerID, prefix) {
+							claimed[accountID] = struct{}{}
+							usage = mergeTokenUsage(usage, accountUsage)
+							break
+						}
+					}
 				}
 			}
 		}

@@ -70,8 +70,15 @@ type hubFireworksKey struct {
 	BaseURL      string              `json:"base_url,omitempty"`
 	AuthID       string              `json:"auth_id,omitempty"`
 	TokenUsage   hubstats.TokenUsage `json:"token_usage"`
+	Health       string              `json:"health,omitempty"`
+	HealthDetail string              `json:"health_detail,omitempty"`
 	PlanName     string              `json:"plan_name,omitempty"`
+	PlanStatus   string              `json:"plan_status,omitempty"`
 	PlanPriceUSD *float64            `json:"plan_price_usd,omitempty"`
+	Disabled     bool                `json:"disabled,omitempty"`
+	apiKey       string
+	compatName   string
+	legacyPrefix string
 }
 
 // AddHubFireworksKey adds a Fireworks Nexus API key to api-keys.openai-compatibility
@@ -154,6 +161,8 @@ func (h *Handler) AddHubFireworksKey(c *gin.Context) {
 		if strings.TrimSpace(updated[idx].Prefix) == "" && len(updated[idx].Models) == 0 {
 			updated[idx].Prefix = hubFireworksDefaultPrefix
 		}
+		// Re-enable a previously disabled entry without touching operator static models.
+		updated[idx].Disabled = false
 		updated[idx].SupportPromptCacheKey = true
 		updated[idx].APIKeyEntries = append(updated[idx].APIKeyEntries, config.OpenAICompatibilityAPIKey{
 			APIKey: key,
@@ -215,6 +224,8 @@ func (h *Handler) DeleteHubFireworksKey(c *gin.Context) {
 		return
 	}
 
+	forgetHubFireworksPlan(id)
+
 	h.cfg.OpenAICompatibility = updated
 	if !h.persistLocked(c) {
 		h.cfg.OpenAICompatibility = previous
@@ -232,14 +243,20 @@ func hubFireworksKeys(entries []config.OpenAICompatibility) []hubFireworksKey {
 		if baseURL == "" {
 			baseURL = hubFireworksDefaultURL
 		}
+		legacyPrefix := "openai-compatibility:" + strings.ToLower(strings.TrimSpace(compat.Name)) + ":"
 		for _, entry := range compat.APIKeyEntries {
-			if strings.TrimSpace(entry.APIKey) == "" {
+			apiKey := strings.TrimSpace(entry.APIKey)
+			if apiKey == "" {
 				continue
 			}
 			keys = append(keys, hubFireworksKey{
-				ID:      hubstats.KeyID(entry.APIKey),
-				Hint:    hubstats.KeyHint(entry.APIKey),
-				BaseURL: baseURL,
+				ID:           hubstats.KeyID(entry.APIKey),
+				Hint:         hubstats.KeyHint(entry.APIKey),
+				BaseURL:      baseURL,
+				Disabled:     compat.Disabled,
+				apiKey:       apiKey,
+				compatName:   compat.Name,
+				legacyPrefix: legacyPrefix,
 			})
 		}
 	}

@@ -100,10 +100,13 @@ function StencilSubscription({ account, now, months }: { readonly account: Stenc
 }
 
 function FireworksSubscription({ account, now, months }: { readonly account: FireworksKey; readonly now: number; readonly months: number }) {
+  const health = healthOf(account.health ?? "ok");
   const estimate = estimateAccountCost(account.token_usage, "fireworks");
   const resolved = resolvePlanPrice(account.plan_price_usd, {
     provider: "fireworks",
     planName: account.plan_name,
+    planStatus: account.plan_status,
+    healthDetail: account.health_detail,
   });
   const planValue = computePlanValue(estimate, account.plan_price_usd, months, {
     estimatedMonthlyPriceUsd: resolved.monthlyUsd,
@@ -114,15 +117,20 @@ function FireworksSubscription({ account, now, months }: { readonly account: Fir
     <li className="px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <div className="flex min-w-0 items-center gap-2">
+          <StatusDot tone={health.tone} />
           <span className="break-all font-medium">{account.hint}</span>
           <span className="shrink-0 text-[12px] text-muted">
             Fireworks Nexus{account.plan_name ? ` · ${account.plan_name}` : ""}
+            {account.plan_status ? ` · ${account.plan_status}` : ""}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-3 text-[11px] text-muted">
+          {health.tone !== "ok" ? <StatusDot tone={health.tone} label={health.label} /> : null}
           <ProviderLinks provider="fireworks" />
         </div>
       </div>
+      {account.base_url ? <p className="mt-1 break-all pl-3.5 text-[12px] text-muted">{account.base_url}</p> : null}
+      {account.health_detail ? <p className="mt-1 pl-3.5 text-[12px] text-warn">{account.health_detail}</p> : null}
       {hasUsage && estimate.status !== "unavailable" ? <PlanValueLine estimate={estimate} planValue={planValue} /> : null}
     </li>
   );
@@ -136,7 +144,10 @@ export function OverviewView() {
   const stencilLimited = hub.stencilKeys.filter(
     (k) => k.health === "limited" || (k.quota_windows ?? []).some((w) => w.exhausted),
   );
-  const healthy = hub.accounts.filter((a) => a.health === "ok").length + hub.stencilKeys.filter((k) => (k.health ?? "ok") === "ok").length;
+  const healthy =
+    hub.accounts.filter((a) => a.health === "ok").length +
+    hub.stencilKeys.filter((k) => (k.health ?? "ok") === "ok").length +
+    hub.fireworksKeys.filter((k) => (k.health ?? "ok") === "ok").length;
   const limited = [
     ...hub.accounts.filter((a) => a.health === "limited" || (a.quota_windows ?? []).some((w) => w.exhausted)),
     ...stencilLimited,
@@ -295,7 +306,7 @@ export function OverviewView() {
         />
         <Metric
           label="Health"
-          value={`${healthy}/${hub.accounts.length + hub.stencilKeys.length}`}
+          value={`${healthy}/${hub.accounts.length + hub.stencilKeys.length + hub.fireworksKeys.length}`}
           sub={urgent.length ? `${urgent.length} need sign-in` : limited.length ? `${limited.length} rate-limited` : "all accounts OK"}
           className="bg-surface"
         />
@@ -405,7 +416,7 @@ export function OverviewView() {
           <ChevronRight aria-hidden className="size-3.5" />
         </Link>
       </div>
-      {hub.accounts.length === 0 && hub.stencilKeys.length === 0 ? (
+      {hub.accounts.length === 0 && hub.stencilKeys.length === 0 && hub.fireworksKeys.length === 0 ? (
         <Empty title="No accounts connected">
           <Link href={href("subscriptions")} className="font-medium text-accent underline underline-offset-2">
             Connect a plan or API key

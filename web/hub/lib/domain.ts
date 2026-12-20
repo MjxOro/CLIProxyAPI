@@ -8,6 +8,7 @@ export const PROVIDERS = [
   { id: "kimi", label: "Kimi (kimi.com)", hint: "Kimi subscription" },
   { id: "kimi-ai", label: "Kimi (kimi.ai)", hint: "Kimi.ai subscription" },
   { id: "stencil", label: "OMP Pass (Stencil Cloud)", hint: "Subscription plan; paste your sk-omp key to connect" },
+  { id: "fireworks", label: "Fireworks Nexus", hint: "Subscription plan; paste your fw_ Nexus API key to connect" },
 ] as const;
 
 /** Provider id reported by an account -> provider id accepted by /oauth/auth-url. */

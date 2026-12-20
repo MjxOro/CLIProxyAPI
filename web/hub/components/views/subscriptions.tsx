@@ -334,6 +334,132 @@ function StencilSubscriptionRow({ entry, now, onError }: { readonly entry: Stenc
   );
 }
 
+/** One Fireworks Nexus subscription row: health, plan status, region endpoint and API-equivalent usage. */
+function FireworksSubscriptionRow({ entry, now, onError }: { readonly entry: FireworksKey; readonly now: number; readonly onError: (message: string) => void }) {
+  const { hub } = useHub();
+  const health = healthOf(entry.health ?? "ok");
+  const estimate = estimateAccountCost(entry.token_usage, "fireworks");
+  const months = billingMonthsElapsed(hub.data?.trackingStartedAt, now);
+  const removeMutation = useMutation<unknown, ApiError, void>({
+    mutationFn: () => apiQueryFn(removeFireworksKey(entry.id)),
+    onSuccess: () => {
+      onError("");
+      hub.refresh();
+    },
+    onError: (failure) => onError(`Remove failed: ${errorMessage(failure)}`),
+  });
+  const busy = removeMutation.isPending;
+  const remove = async () => {
+    if (!window.confirm(`Remove this Fireworks Nexus key (${entry.hint})? Its models stop working immediately.`)) return;
+    removeMutation.mutate();
+  };
+  return (
+    <li className="px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <StatusDot tone={health.tone} />
+          <span className="break-all font-medium">{entry.hint}</span>
+          <span className="shrink-0 text-[12px] text-muted">
+            {entry.plan_name ? entry.plan_name : "Fireworks Nexus"}
+            {entry.plan_status ? ` · ${entry.plan_status}` : ""}
+          </span>
+          {entry.disabled ? <span className="shrink-0 text-[12px] text-muted">· Disabled</span> : null}
+          {health.tone !== "ok" ? <StatusDot tone={health.tone} label={health.label} /> : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <ProviderLinks provider="fireworks" />
+          <Button variant="danger" busy={busy} onClick={() => void remove()} className="min-h-8 px-2">
+            <Trash2 aria-hidden className="size-3.5" />
+            Remove
+          </Button>
+        </div>
+      </div>
+      {entry.base_url ? (
+        <p className="mt-1 pl-3.5 font-mono tnum text-[11px] text-muted">{entry.base_url}</p>
+      ) : null}
+      {entry.health_detail ? <p className="mt-1 pl-3.5 text-[12px] text-warn">{entry.health_detail}</p> : null}
+      {entry.disabled ? <p className="mt-1 pl-3.5 text-[11px] text-muted">This key is disabled; its models are skipped.</p> : null}
+      <PlanFeeControl
+        accountId={entry.id}
+        priceUsd={entry.plan_price_usd}
+        estimate={estimate}
+        months={months}
+        planMeta={{
+          provider: "fireworks",
+          planName: entry.plan_name,
+          planStatus: entry.plan_status,
+          healthDetail: entry.health_detail,
+        }}
+        onError={onError}
+      />
+    </li>
+  );
+}
+
+/** Fireworks Nexus connects with the fw_ Nexus API key issued by the plan. */
+function FireworksConnectForm({ onClose, onError }: { readonly onClose: () => void; readonly onError: (message: string) => void }) {
+  const { hub } = useHub();
+  const [key, setKey] = useState("");
+  const [region, setRegion] = useState<FireworksRegion>("global");
+  const addMutation = useMutation<unknown, ApiError, string>({
+    mutationFn: (value) => apiQueryFn(addFireworksKey(value, FIREWORKS_REGION_BASE_URL[region])),
+    onSuccess: () => {
+      setKey("");
+      onError("");
+      onClose();
+      hub.refresh();
+    },
+    onError: (failure) => onError(`Could not add the Fireworks Nexus key: ${errorMessage(failure)}`),
+  });
+  const busy = addMutation.isPending;
+  const add = async (event: FormEvent) => {
+    event.preventDefault();
+    addMutation.mutate(key.trim());
+  };
+  return (
+    <form onSubmit={(e) => void add(e)} className="mt-4 grid gap-2 border-t border-line pt-4">
+      <p className="text-[12px] text-muted">
+        Paste the Fireworks Nexus key (<code className="tnum">fw_…</code>) from your Nexus subscription. Nexus accounts and keys are
+        separate from app.fireworks.ai platform keys. US residency keys use <code className="tnum">us.api.fireworks.ai</code>.{" "}
+        <a className="text-accent underline underline-offset-2" href="https://nexus.fireworks.ai/settings/api-keys" target="_blank" rel="noopener noreferrer">
+          Fireworks Nexus API keys
+        </a>
+      </p>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <div className="flex flex-col gap-1">
+          <label htmlFor="plan-fireworks-region" className="text-[12px] font-medium text-fg">
+            Region
+          </label>
+          <select
+            id="plan-fireworks-region"
+            value={region}
+            onChange={(e) => setRegion(e.target.value as FireworksRegion)}
+            className="min-h-9 rounded border border-line-strong bg-surface px-2 text-[13px] text-fg"
+          >
+            <option value="global">Global (api.fireworks.ai)</option>
+            <option value="us">US (us.api.fireworks.ai)</option>
+          </select>
+        </div>
+        <Input
+          id="plan-fireworks-key"
+          label="Fireworks Nexus key"
+          type="password"
+          placeholder="fw_…"
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          required
+          value={key}
+          onChange={(e) => setKey(e.target.value)}
+        />
+        <Button type="submit" variant="primary" busy={busy}>
+          Connect
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 /** OMP Pass connects with the sk-omp key Stencil Cloud issues for the subscription. */
 function StencilConnectForm({ onClose, onError }: { readonly onClose: () => void; readonly onError: (message: string) => void }) {
   const { hub } = useHub();
@@ -495,6 +621,7 @@ function ConnectPanel({ onClose, onError }: { readonly onClose: () => void; read
   const [tab, setTab] = useState<"plan" | "key">("plan");
   const [agyOpen, setAgyOpen] = useState(false);
   const [stencilOpen, setStencilOpen] = useState(false);
+  const [fireworksOpen, setFireworksOpen] = useState(false);
   const [keyKind, setKeyKind] = useState<KeyKind | null>(null);
   const [key, setKey] = useState("");
   const [fireworksRegion, setFireworksRegion] = useState<FireworksRegion>("global");
@@ -545,7 +672,9 @@ function ConnectPanel({ onClose, onError }: { readonly onClose: () => void; read
       </div>
 
       {tab === "plan" ? (
-        agyOpen ? (
+        fireworksOpen ? (
+          <FireworksConnectForm onClose={() => setFireworksOpen(false)} onError={onError} />
+        ) : agyOpen ? (
           <div className="mt-4">
             <AgyCard title="Google Antigravity (agy)" subtitle="Gemini models through agy on the hub box." />
           </div>
@@ -564,13 +693,14 @@ function ConnectPanel({ onClose, onError }: { readonly onClose: () => void; read
                   onClick={() => {
                     if (p.id === "agy") setAgyOpen(true);
                     else if (p.id === "stencil") setStencilOpen(true);
+                    else if (p.id === "fireworks") setFireworksOpen(true);
                     else {
                       start(p.id);
                       onClose();
                     }
                   }}
                 >
-                  {p.id === "stencil" ? "Connect" : "Sign in"}
+                  {p.id === "stencil" || p.id === "fireworks" ? "Connect" : "Sign in"}
                 </Button>
               </li>
             ))}
@@ -932,7 +1062,7 @@ export function SubscriptionsView() {
           <Panel>
             <ul className="divide-y divide-line">
               {hub.fireworksKeys.map((entry) => (
-                <KeyRow key={entry.id} kind="fireworks" entry={entry} onError={setError} />
+                <FireworksSubscriptionRow key={entry.id} entry={entry} now={now} onError={setError} />
               ))}
             </ul>
           </Panel>
