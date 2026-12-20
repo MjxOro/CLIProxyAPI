@@ -10,7 +10,7 @@ import { addGeminiKey, removeGeminiKey } from "@/lib/api/gemini";
 import { addMetaKey, removeMetaKey } from "@/lib/api/meta";
 import { addStencilKey, removeStencilKey } from "@/lib/api/stencil";
 import { addVercelKey, removeVercelKey } from "@/lib/api/vercel";
-import { resetCooldown, type Account, type CompatProvider, type FireworksKey, type GeminiKey, type MetaKey, type StencilKey, type VercelKey } from "@/lib/api/hub";
+import { resetCooldown, setPlanPrice, type Account, type CompatProvider, type FireworksKey, type GeminiKey, type MetaKey, type StencilKey, type VercelKey } from "@/lib/api/hub";
 import { useNow } from "@/lib/hooks/useNow";
 import { apiQueryFn } from "@/lib/query";
 import { useHub, useHubData } from "@/lib/hub-context";
@@ -21,11 +21,30 @@ import { AgyCard } from "../agy";
 import { QuotaAsOf } from "../quota";
 import { AccountQuotaStrip } from "../quota";
 import { CostEstimate } from "../pay-per-use";
-import { estimateAccountCost, formatCacheSaved, formatEstimate } from "@/lib/pricing";
+import {
+  billingMonthsElapsed,
+  computePlanValue,
+  estimateAccountCost,
+  formatCacheSaved,
+  formatEstimate,
+  formatSignedUSD,
+  PLAN_PRICE_PRESETS,
+  resolvePlanPrice,
+  type CostEstimate as CostEstimateValue,
+  type PlanPriceMeta,
+  type PlanValue,
+} from "@/lib/pricing";
 import { ProviderLinks } from "../provider-links";
 import { Button, Card, Empty, ErrorNote, Input, PageHeading, Panel, StatusDot } from "../ui";
 
 type KeyKind = "gemini" | "meta" | "vercel" | "fireworks";
+
+const FIREWORKS_REGION_BASE_URL = {
+  global: "https://api.fireworks.ai/inference/v1",
+  us: "https://us.api.fireworks.ai/inference/v1",
+} as const;
+
+type FireworksRegion = keyof typeof FIREWORKS_REGION_BASE_URL;
 
 const KEY_KINDS: Readonly<Record<KeyKind, { readonly label: string; readonly id: string; readonly placeholder: string; readonly docs: string; readonly note: ReactNode }>> = {
   gemini: {
@@ -50,16 +69,148 @@ const KEY_KINDS: Readonly<Record<KeyKind, { readonly label: string; readonly id:
     note: <>Auto-discovers models and exposes them as <code className="tnum">vercel/&lt;provider&gt;/&lt;model&gt;</code>.</>,
   },
   fireworks: {
-    label: "Fireworks AI key",
+    label: "Fireworks Nexus key",
     id: "fireworks-key",
     placeholder: "fw_…",
-    docs: "https://app.fireworks.ai/settings/users/api-keys",
-    note: <>Auto-discovers models and exposes them as <code className="tnum">fireworks/&lt;model&gt;</code>.</>,
+    docs: "https://nexus.fireworks.ai/settings/api-keys",
+    note: (
+      <>
+        Monthly Nexus plans at nexus.fireworks.ai; keys are separate from app.fireworks.ai. Pro and Team plans
+        include Nexus Auto (<code className="tnum">auto</code>) only, while Enterprise adds direct open models
+        such as DeepSeek V4.1 Flash 1214 ultrafast. US residency keys use{" "}
+        <code className="tnum">us.api.fireworks.ai</code>. Model discovery uses{" "}
+        <code className="tnum">GET https://api.fireworks.ai/v1/serverless/models?use_cases=coding</code>{" "}
+        and exposes models as <code className="tnum">fireworks/&lt;model&gt;</code>.
+      </>
+    ),
   },
 };
 
+/** Inline editor for a subscription's monthly fee and its API-equivalent value equation. */
+function PlanFeeControl({
+  accountId,
+  priceUsd,
+  estimate,
+  months,
+  planMeta,
+  onError,
+}: {
+  readonly accountId: string;
+  readonly priceUsd: number | null | undefined;
+  readonly estimate: CostEstimateValue;
+  readonly months: number;
+  readonly planMeta: PlanPriceMeta;
+  readonly onError: (message: string) => void;
+}) {
+  const { hub } = useHub();
+  const [editing, setEditing] = useState(false);
+  const [custom, setCustom] = useState(priceUsd != null ? String(priceUsd) : "");
+  const resolved = resolvePlanPrice(priceUsd, planMeta);
+  const value = computePlanValue(estimate, priceUsd, months, {
+    estimatedMonthlyPriceUsd: resolved.monthlyUsd,
+    priceBasis: resolved.basis,
+  });
+  const saveMutation = useMutation<unknown, ApiError, number | null>({
+    mutationFn: (monthly) => apiQueryFn(setPlanPrice(accountId, monthly)),
+    onSuccess: () => {
+      onError("");
+      setEditing(false);
+      hub.refresh();
+    },
+    onError: (failure) => onError(`Plan fee failed: ${errorMessage(failure)}`),
+  });
+  const busy = saveMutation.isPending;
+  const save = (monthly: number | null) => saveMutation.mutate(monthly);
+  const saveCustom = (event: FormEvent) => {
+    event.preventDefault();
+    const parsed = Number(custom);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      onError("Enter a monthly fee of 0 or more.");
+      return;
+    }
+    save(parsed);
+  };
+
+  return (
+    <div className="tnum mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 pl-3.5 text-[11px] text-muted">
+      {value.status === "ok" && value.netSavedUsd !== null ? (
+        <span>
+          API-equiv. <span className="font-medium text-fg">{formatEstimate(estimate)}</span> −{" "}
+          {value.priceSource === "estimated" ? "est. " : ""}plan{" "}
+          <span className="font-medium text-fg">
+            {value.monthlyPriceUsd != null ? `$${value.monthlyPriceUsd}×${months}` : ""}
+          </span>{" "}
+          ={" "}
+          <span className={`font-medium ${value.netSavedUsd >= 0 ? "text-ok" : "text-bad"}`}>
+            {formatSignedUSD(value.netSavedUsd)}
+          </span>
+          {value.priceSource === "estimated" && value.priceBasis ? (
+            <span className="text-muted" title="Rough monthly fee inferred from the provider and plan label; set the real fee to override.">
+              {" "}
+              · {value.priceBasis}
+            </span>
+          ) : null}
+        </span>
+      ) : (
+        <span>
+          API-equiv. <span className="font-medium text-fg">{formatEstimate(estimate)}</span>
+          {value.status === "unavailable" && value.monthlyPriceUsd != null ? (
+            <span>
+              {" "}
+              · est. plan ${value.monthlyPriceUsd}×{months}
+            </span>
+          ) : null}
+        </span>
+      )}
+      {(estimate.cacheSaved ?? 0) > 0 ? <span className="text-ok">cache saved {formatCacheSaved(estimate)}</span> : null}
+      {editing ? (
+        <form onSubmit={saveCustom} className="flex flex-wrap items-center gap-1">
+          {PLAN_PRICE_PRESETS.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              disabled={busy}
+              onClick={() => save(preset)}
+              className="min-h-7 rounded border border-line-strong bg-surface px-2 text-[11px] text-fg hover:bg-surface-2"
+            >
+              ${preset}/mo
+            </button>
+          ))}
+          <input
+            aria-label="Custom monthly USD"
+            type="number"
+            min={0}
+            step="0.01"
+            value={custom}
+            onChange={(e) => setCustom(e.target.value)}
+            placeholder="Custom"
+            className="h-7 w-20 rounded border border-line-strong bg-surface px-1.5 text-[11px] text-fg"
+          />
+          <button type="submit" disabled={busy} className="min-h-7 rounded border border-line-strong bg-surface px-2 text-[11px] text-fg hover:bg-surface-2">
+            Save
+          </button>
+          {priceUsd != null ? (
+            <button type="button" disabled={busy} onClick={() => save(null)} className="min-h-7 px-1.5 text-[11px] text-muted hover:text-fg">
+              Clear
+            </button>
+          ) : null}
+          <button type="button" onClick={() => setEditing(false)} className="min-h-7 px-1.5 text-[11px] text-muted hover:text-fg">
+            Cancel
+          </button>
+        </form>
+      ) : (
+        <button type="button" onClick={() => setEditing(true)} className="text-[11px] text-accent underline underline-offset-2">
+          {priceUsd != null ? "Change fee" : "Set monthly fee"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function KeyRow({ kind, entry, onError }: { readonly kind: KeyKind; readonly entry: GeminiKey | MetaKey | VercelKey | FireworksKey; readonly onError: (message: string) => void }) {
   const { hub } = useHub();
+  const now = useNow(15_000);
+  const trackingStartedAt = hub.data?.trackingStartedAt;
   const removeMutation = useMutation<unknown, ApiError, void>({
     mutationFn: () =>
       kind === "gemini"
@@ -86,9 +237,19 @@ function KeyRow({ kind, entry, onError }: { readonly kind: KeyKind; readonly ent
         <div className="break-all font-medium">{entry.hint}</div>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-muted">
           <span>{KEY_KINDS[kind].label}</span>
-          <CostEstimate provider={kind} usage={entry.token_usage} />
+          {kind === "fireworks" ? null : <CostEstimate provider={kind} usage={entry.token_usage} />}
           <ProviderLinks provider={kind} />
         </div>
+        {kind === "fireworks" ? (
+          <PlanFeeControl
+            accountId={entry.id}
+            priceUsd={(entry as FireworksKey).plan_price_usd}
+            estimate={estimateAccountCost(entry.token_usage, "fireworks")}
+            months={billingMonthsElapsed(trackingStartedAt, now)}
+            planMeta={{ provider: "fireworks", planName: (entry as FireworksKey).plan_name }}
+            onError={onError}
+          />
+        ) : null}
       </div>
       <Button variant="danger" busy={busy} onClick={() => void remove()} className="min-h-8 px-2">
         <Trash2 aria-hidden className="size-3.5" />
@@ -103,8 +264,8 @@ function StencilSubscriptionRow({ entry, now, onError }: { readonly entry: Stenc
   const { hub } = useHub();
   const health = healthOf(entry.health ?? "ok");
   const estimate = estimateAccountCost(entry.token_usage, "stencil");
-  const saved = estimate.cacheSaved ?? 0;
   const hasUsage = (entry.token_usage?.requests ?? 0) > 0;
+  const months = billingMonthsElapsed(hub.data?.trackingStartedAt, now);
   const removeMutation = useMutation<unknown, ApiError, void>({
     mutationFn: () => apiQueryFn(removeStencilKey(entry.id)),
     onSuccess: () => {
@@ -152,14 +313,20 @@ function StencilSubscriptionRow({ entry, now, onError }: { readonly entry: Stenc
       </div>
       {entry.plan_exempt ? <p className="mt-1 pl-3.5 text-[11px] text-muted">Usage on this account is not metered.</p> : null}
       {hasUsage && estimate.status !== "unavailable" ? (
-        <div className="tnum mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-3.5 text-[11px] text-muted">
-          <span>API-equiv. <span className="font-medium text-fg">{formatEstimate(estimate)}</span></span>
-          {saved > 0 ? <span className="text-ok">saved {formatCacheSaved(estimate)}</span> : null}
-          {estimate.partial ? <span title="Some usage rows have no model name and are excluded.">partial</span> : null}
-          <span title="Estimated at public API list prices from token usage; not your subscription bill.">
-            list price · not billed
-          </span>
-        </div>
+        <PlanFeeControl
+          accountId={entry.id}
+          priceUsd={entry.plan_price_usd}
+          estimate={estimate}
+          months={months}
+          planMeta={{
+            provider: "stencil",
+            planName: entry.plan_name,
+            planStatus: entry.plan_status,
+            planExempt: entry.plan_exempt,
+            healthDetail: entry.health_detail,
+          }}
+          onError={onError}
+        />
       ) : null}
     </li>
   );
@@ -237,13 +404,13 @@ function AccountRow({ account, now }: { readonly account: Account; readonly now:
   const { hub } = useHub();
   const [expanded, setExpanded] = useState(false);
   const [resetError, setResetError] = useState("");
+  const months = billingMonthsElapsed(hub.data?.trackingStartedAt, now);
   const health = healthOf(account.health);
   const loginProvider = PROVIDER_LOGIN[account.provider];
   const urgent = needsSignIn(account);
   const cooling = Boolean(account.next_retry_after) || account.health === "limited";
   const estimate = estimateAccountCost(account.token_usage, account.provider);
   const hasUsage = (account.token_usage?.requests ?? 0) > 0;
-  const saved = estimate.cacheSaved ?? 0;
 
   const resetMutation = useMutation<unknown, ApiError, string>({
     mutationFn: (authIndex) => apiQueryFn(resetCooldown(authIndex)),
@@ -294,16 +461,15 @@ function AccountRow({ account, now }: { readonly account: Account; readonly now:
       <div className="mt-2 pl-3.5">
         <AccountQuotaStrip account={account} now={now} />
       </div>
-      {hasUsage && estimate.status !== "unavailable" ? (
-        <div className="tnum mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-3.5 text-[11px] text-muted">
-          <span>API-equiv. <span className="font-medium text-fg">{formatEstimate(estimate)}</span></span>
-          {saved > 0 ? (
-            <span className="text-ok">saved {formatCacheSaved(estimate)}</span>
-          ) : null}
-          <span title="Estimated at public API list prices from token usage; not your subscription bill.">
-            {estimate.partial ? "partial · " : ""}list price · not billed
-          </span>
-        </div>
+      {hasUsage || account.plan_price_usd != null ? (
+        <PlanFeeControl
+          accountId={account.id}
+          priceUsd={account.plan_price_usd}
+          estimate={estimate}
+          months={months}
+          planMeta={{ provider: account.provider, planName: account.plan_name, healthDetail: account.health_detail }}
+          onError={setResetError}
+        />
       ) : null}
       {expanded ? (
         <div className="mt-3 grid gap-2 pl-3.5 text-[12px] text-muted">
@@ -329,16 +495,15 @@ function ConnectPanel({ onClose, onError }: { readonly onClose: () => void; read
   const [stencilOpen, setStencilOpen] = useState(false);
   const [keyKind, setKeyKind] = useState<KeyKind | null>(null);
   const [key, setKey] = useState("");
+  const [fireworksRegion, setFireworksRegion] = useState<FireworksRegion>("global");
 
   const addMutation = useMutation<unknown, ApiError, { kind: KeyKind; value: string }>({
-    mutationFn: ({ kind, value }) =>
-      kind === "meta"
-        ? apiQueryFn(addMetaKey(value))
-        : kind === "vercel"
-          ? apiQueryFn(addVercelKey(value))
-          : kind === "fireworks"
-            ? apiQueryFn(addFireworksKey(value))
-            : apiQueryFn(addGeminiKey(value)),
+    mutationFn: ({ kind, value }) => {
+      if (kind === "meta") return apiQueryFn(addMetaKey(value));
+      if (kind === "vercel") return apiQueryFn(addVercelKey(value));
+      if (kind === "fireworks") return apiQueryFn(addFireworksKey(value, FIREWORKS_REGION_BASE_URL[fireworksRegion]));
+      return apiQueryFn(addGeminiKey(value));
+    },
     onSuccess: () => {
       setKey("");
       onError("");
@@ -368,7 +533,7 @@ function ConnectPanel({ onClose, onError }: { readonly onClose: () => void; read
               onClick={() => setTab(t)}
               className={`min-h-8 rounded px-3 text-[13px] font-medium transition-colors duration-150 ${tab === t ? "bg-surface text-fg" : "text-muted hover:text-fg"}`}
             >
-              {t === "plan" ? "Subscription plan" : "Pay-per-token key"}
+              {t === "plan" ? "Subscription plan" : "API key"}
             </button>
           ))}
         </div>
@@ -438,6 +603,22 @@ function ConnectPanel({ onClose, onError }: { readonly onClose: () => void; read
                   Get a key
                 </a>
               </p>
+              {keyKind === "fireworks" ? (
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="fireworks-region" className="text-[12px] font-medium text-fg">
+                    Region
+                  </label>
+                  <select
+                    id="fireworks-region"
+                    value={fireworksRegion}
+                    onChange={(e) => setFireworksRegion(e.target.value as FireworksRegion)}
+                    className="min-h-9 rounded border border-line-strong bg-surface px-2 text-[13px] text-fg"
+                  >
+                    <option value="global">Global (api.fireworks.ai)</option>
+                    <option value="us">US (us.api.fireworks.ai)</option>
+                  </select>
+                </div>
+              ) : null}
               <div className="flex flex-col gap-2 sm:flex-row">
                 <Input
                   id={KEY_KINDS[keyKind].id}
@@ -525,7 +706,7 @@ export function SubscriptionsView() {
       ) : null}
 
       {empty && !connecting ? (
-        <Empty title="Nothing connected yet">Use Connect above to sign in to a plan or add a pay-per-token key.</Empty>
+        <Empty title="Nothing connected yet">Use Connect above to sign in to a plan or add an API key.</Empty>
       ) : null}
 
       {[...accountsByProvider].map(([provider, list]) => {
@@ -615,7 +796,7 @@ export function SubscriptionsView() {
       {hub.fireworksKeys.length > 0 ? (
         <section>
           <div className="mb-2 mt-6 flex items-baseline justify-between gap-2">
-            <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Fireworks AI keys</h2>
+            <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Fireworks Nexus keys</h2>
             <span className="tnum text-[11px] text-muted">{hub.fireworksKeys.length}</span>
           </div>
           <Panel>

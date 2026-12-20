@@ -272,7 +272,8 @@ function formatCompatSeriesName(id: string, multipleOpenGateway = false): string
       const suffix = short ? ` (${short})` : "";
       switch (name.toLowerCase()) {
         case "fireworks":
-          return `Fireworks AI${suffix}`;
+        case "fireworks-nexus":
+          return `Fireworks Nexus${suffix}`;
         case "stencil":
           return `OMP Pass${suffix}`;
         case "opengateway":
@@ -313,7 +314,7 @@ export function UsageView() {
     const names = new Map<string, string>();
     if (group === "accounts") {
       for (const a of hub.accounts) names.set(a.id, accountTitle(a));
-      for (const k of hub.fireworksKeys) if (k.auth_id) names.set(k.auth_id, `Fireworks AI (${k.hint})`);
+      for (const k of hub.fireworksKeys) if (k.auth_id) names.set(k.auth_id, `Fireworks Nexus (${k.hint})`);
       for (const k of hub.stencilKeys) if (k.auth_id) names.set(k.auth_id, `OMP Pass (${k.hint})`);
       for (const k of hub.vercelKeys) if (k.auth_id) names.set(k.auth_id, `Vercel (${k.hint})`);
       for (const k of hub.metaKeys) if (k.auth_id) names.set(k.auth_id, `Meta (${k.hint})`);

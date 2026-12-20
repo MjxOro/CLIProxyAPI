@@ -82,6 +82,10 @@ CREATE TABLE IF NOT EXISTS model_totals (
 	cache_write_tokens INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (auth_id, model)
 );
+CREATE TABLE IF NOT EXISTS plan_prices (
+	account_id  TEXT PRIMARY KEY,
+	monthly_usd REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
@@ -470,6 +474,12 @@ func loadSnapshot(db *sql.DB) (Snapshot, error) {
 	if errModels != nil {
 		return snapshot, errModels
 	}
+
+	var earliest int64
+	if errEarliest := db.QueryRow(`SELECT COALESCE(MIN(at), 0) FROM usage_events`).Scan(&earliest); errEarliest != nil {
+		return snapshot, errEarliest
+	}
+	snapshot.TrackingStartedAt = fromMillis(earliest)
 
 	rows, errAccounts := db.Query(`SELECT id, requests, failures, input_tokens, output_tokens, cache_read_tokens,
 		cache_write_tokens, last_request_at FROM usage_totals WHERE kind = 'account'`)

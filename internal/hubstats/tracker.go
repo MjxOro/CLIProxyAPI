@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -78,9 +79,10 @@ type RejectedClient struct {
 
 // Snapshot is the dashboard's view of the activity tables.
 type Snapshot struct {
-	Clients  []Client              `json:"clients"`
-	Rejected []RejectedClient      `json:"rejected"`
-	Accounts map[string]TokenUsage `json:"accounts"`
+	Clients           []Client              `json:"clients"`
+	Rejected          []RejectedClient      `json:"rejected"`
+	Accounts          map[string]TokenUsage `json:"accounts"`
+	TrackingStartedAt time.Time             `json:"tracking_started_at,omitzero"`
 }
 
 // SavedQuota is the last quota state an account reported, kept across restarts.
@@ -254,6 +256,50 @@ func (t *Tracker) Quotas() map[string]SavedQuota {
 		return map[string]SavedQuota{}
 	}
 	return quotas
+}
+
+// SetPlanPrice stores or clears the monthly subscription price for one credential ID.
+// It fails when the database is not open so callers can report the problem.
+func (t *Tracker) SetPlanPrice(accountID string, monthlyUSD *float64) error {
+	db := t.flushForRead()
+	if db == nil {
+		return errors.New("hub stats database is not open")
+	}
+	if monthlyUSD == nil {
+		_, errDelete := db.Exec(`DELETE FROM plan_prices WHERE account_id = ?`, accountID)
+		return errDelete
+	}
+	_, errUpsert := db.Exec(`INSERT INTO plan_prices (account_id, monthly_usd) VALUES (?, ?)
+		ON CONFLICT (account_id) DO UPDATE SET monthly_usd = excluded.monthly_usd`, accountID, *monthlyUSD)
+	return errUpsert
+}
+
+// PlanPrices returns the configured monthly plan prices keyed by credential ID.
+func (t *Tracker) PlanPrices() map[string]float64 {
+	prices := map[string]float64{}
+	db := t.flushForRead()
+	if db == nil {
+		return prices
+	}
+	rows, errQuery := db.Query(`SELECT account_id, monthly_usd FROM plan_prices`)
+	if errQuery != nil {
+		log.Warnf("hub stats: read plan prices: %v", errQuery)
+		return prices
+	}
+	for rows.Next() {
+		var accountID string
+		var price float64
+		if errScan := rows.Scan(&accountID, &price); errScan != nil {
+			log.Warnf("hub stats: read plan prices: %v", errScan)
+			closeRows(rows)
+			return prices
+		}
+		prices[accountID] = price
+	}
+	if errRows := closeRowsErr(rows); errRows != nil {
+		log.Warnf("hub stats: read plan prices: %v", errRows)
+	}
+	return prices
 }
 
 // flushForRead saves pending writes so a read sees them, and returns the database.

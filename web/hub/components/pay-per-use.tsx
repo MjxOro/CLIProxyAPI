@@ -16,7 +16,7 @@ export function CostEstimate({ provider, usage }: { readonly provider: string; r
         <>
           est. <span className="tnum font-medium text-fg">{text}</span>
           {saved > 0 ? (
-            <span className="tnum text-ok"> · saved {formatCacheSaved(estimate)}</span>
+            <span className="tnum text-ok"> · cache saved {formatCacheSaved(estimate)}</span>
           ) : null}
         </>
       )}

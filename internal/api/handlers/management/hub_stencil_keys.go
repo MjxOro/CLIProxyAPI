@@ -34,6 +34,7 @@ type hubStencilKey struct {
 	PlanName        string                 `json:"plan_name,omitempty"`
 	PlanStatus      string                 `json:"plan_status,omitempty"`
 	PlanExempt      bool                   `json:"plan_exempt,omitempty"`
+	PlanPriceUSD    *float64               `json:"plan_price_usd,omitempty"`
 	apiKey          string
 }
 

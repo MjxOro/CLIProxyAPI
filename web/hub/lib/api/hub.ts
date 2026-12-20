@@ -64,6 +64,8 @@ export const AccountSchema = Schema.Struct({
   quota_saved: opt(Schema.Boolean),
   quota_error: opt(Schema.String),
   token_usage: opt(UsageSchema),
+  plan_name: opt(Schema.String),
+  plan_price_usd: opt(Schema.Number),
 });
 export type Account = Schema.Schema.Type<typeof AccountSchema>;
 
@@ -111,6 +113,8 @@ export const FireworksKeySchema = Schema.Struct({
   base_url: opt(Schema.String),
   auth_id: opt(Schema.String),
   token_usage: opt(UsageSchema),
+  plan_name: opt(Schema.String),
+  plan_price_usd: opt(Schema.Number),
 });
 export type FireworksKey = Schema.Schema.Type<typeof FireworksKeySchema>;
 
@@ -128,6 +132,7 @@ export const StencilKeySchema = Schema.Struct({
   plan_name: opt(Schema.String),
   plan_status: opt(Schema.String),
   plan_exempt: opt(Schema.Boolean),
+  plan_price_usd: opt(Schema.Number),
 });
 export type StencilKey = Schema.Schema.Type<typeof StencilKeySchema>;
 
@@ -151,6 +156,7 @@ export type Rejected = Schema.Schema.Type<typeof RejectedSchema>;
 
 const HubSchema = Schema.Struct({
   generated_at: opt(Schema.String),
+  tracking_started_at: opt(Schema.String),
   accounts: list(AccountSchema),
   machines: list(MachineSchema),
   gemini_keys: list(GeminiKeySchema),
@@ -165,6 +171,7 @@ const HubSchema = Schema.Struct({
 
 export interface Hub {
   readonly generatedAt: string | undefined;
+  readonly trackingStartedAt: string | undefined;
   readonly accounts: ReadonlyArray<Account>;
   readonly machines: ReadonlyArray<Machine>;
   readonly geminiKeys: ReadonlyArray<GeminiKey>;
@@ -181,6 +188,7 @@ export const fetchHub = request("GET", "/observability/hub", HubSchema).pipe(
   Effect.map(
     (hub): Hub => ({
       generatedAt: hub.generated_at ?? undefined,
+      trackingStartedAt: hub.tracking_started_at ?? undefined,
       accounts: hub.accounts ?? [],
       machines: hub.machines ?? [],
       geminiKeys: hub.gemini_keys ?? [],
@@ -194,6 +202,15 @@ export const fetchHub = request("GET", "/observability/hub", HubSchema).pipe(
     }),
   ),
 );
+
+/** Stores or clears a subscription's monthly fee (USD) used for plan-vs-API savings. */
+export const setPlanPrice = (accountId: string, monthlyUsd: number | null) =>
+  request(
+    "PUT",
+    "/observability/hub/plan-price",
+    Schema.Struct({ account_id: Schema.String, monthly_usd: Schema.NullOr(Schema.Number) }),
+    { account_id: accountId, monthly_usd: monthlyUsd },
+  );
 
 /** Clears a credential's cooldown and quota-exceeded state, e.g. after its usage was reset upstream. */
 export const resetCooldown = (authIndex: string) =>

@@ -7,6 +7,7 @@ const CreatedSchema = Schema.Struct({
   base_url: opt(Schema.String),
 });
 
-export const addFireworksKey = (key: string) => request("POST", "/credentials/fireworks-keys", CreatedSchema, { key });
+export const addFireworksKey = (key: string, baseUrl?: string) =>
+  request("POST", "/credentials/fireworks-keys", CreatedSchema, { key, ...(baseUrl ? { base_url: baseUrl } : {}) });
 
 export const removeFireworksKey = (id: string) => request("DELETE", `/credentials/fireworks-keys/${encodeURIComponent(id)}`, Schema.Unknown);

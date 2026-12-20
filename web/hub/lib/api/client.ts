@@ -24,7 +24,7 @@ const messageOf = (payload: unknown, status: number): string => {
  * Google gate the reverse proxy authorizes requests instead. The body is decoded with `schema`.
  */
 export const request = <A>(
-  method: "GET" | "POST" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   path: string,
   schema: Schema.Decoder<A>,
   body?: unknown,

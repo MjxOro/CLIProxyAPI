@@ -1,5 +1,6 @@
-// Client-side pay-per-use cost estimates for API-key providers. Rates are list prices in
+// Client-side API-equivalent cost estimates for API-key providers. Rates are list prices in
 // USD per 1M tokens, last checked 2026-12-18 against each provider's pricing page.
+// Fireworks Nexus is a monthly subscription plan (not serverless/pay-as-you-go).
 // Dynamic prices returned by model discovery (OpenGateway, Vercel AI Gateway) take
 // precedence over this table.
 
@@ -86,9 +87,9 @@ export const PROVIDER_LINKS: Readonly<Record<ProviderKind, ProviderLinks>> = {
     pricing: { label: "Pricing", href: "https://vercel.com/docs/ai-gateway/pricing" },
   },
   fireworks: {
-    name: "Fireworks AI",
-    console: { label: "Billing", href: "https://app.fireworks.ai/account/billing" },
-    pricing: { label: "Pricing", href: "https://fireworks.ai/docs/serverless/pricing" },
+    name: "Fireworks Nexus",
+    console: { label: "Billing", href: "https://nexus.fireworks.ai/settings/billing" },
+    pricing: { label: "Nexus plans", href: "https://nexus.fireworks.ai/plans" },
   },
   stencil: {
     name: "OMP Pass",
@@ -185,13 +186,16 @@ export const STATIC_RATES: Readonly<Record<ProviderKind, Readonly<Record<string,
     "meta/muse-glimmer-1.5": rate(0, 0, 0, 0),
   },
   fireworks: {
-    // Fireworks Serverless pricing, standard mode (per 1M input / cached / output).
+    // Fireworks reference list rates per 1M input / cached / output. Nexus is a monthly
+    // subscription plan; direct open-model IDs require Enterprise.
     "deepseek-v4p1-flash-1214": rate(0.15, 0.6, 0.003),
     "deepseek-v4p1-flash-1214-flex": rate(0.075, 0.6, 0),
     "deepseek-v4p1-flash-1214-ultrafast": rate(0.375, 1.5, 0.0075),
     "deepseek-v4p1-flash-1214-us": rate(0.1875, 0.75, 0.00375),
     "deepseek-v4p1-flash-1017": rate(0.3, 1.2, 0.006),
     "deepseek-v4p1-flash-1017-ultrafast": rate(1.2, 4.8, 0.024),
+    "deepseek-v4p1-flash-1017-us": rate(0.45, 1.8, 0.009),
+    "deepseek-v4p1-flash-us": rate(0.45, 1.8, 0.009),
     "deepseek-v4p1-flash-1017-flex": rate(0.15, 0.6, 0.003),
     "kimi-k3p1-pro": rate(2, 10, 0.2),
     "kimi-k3p1-pro-ultrafast": rate(5, 25, 0.5),
@@ -199,8 +203,10 @@ export const STATIC_RATES: Readonly<Record<ProviderKind, Readonly<Record<string,
     "kimi-k3p1-pro-us": rate(2.5, 12.5, 0.25),
     "kimi-k3": rate(3, 15, 0.3),
     "kimi-k3-fast": rate(4.5, 22.5, 0.45),
+    "kimi-k3-us": rate(4.5, 22.5, 0.45),
     "glm-5p3": rate(1.4, 4.4, 0.26),
     "glm-5p3-fast": rate(2.1, 6.6, 0.39),
+    "glm-5p3-us": rate(2.1, 6.6, 0.39),
     "glm-5p3-flex": rate(0.7, 2.2, 0.13),
     "glm-5p3-spot": rate(0.7, 2.2, 0.13),
     "glm-5p3-flash": rate(0.15, 0.5, 0.03),
@@ -217,6 +223,7 @@ export const STATIC_RATES: Readonly<Record<ProviderKind, Readonly<Record<string,
     "ember-1": rate(3, 15, 0.3),
     // Configured aliases resolve to the upstream model rates above.
     "deepseek-v4p1-flash": rate(0.3, 1.2, 0.006),
+    "deepseek-flash-latest": rate(0.3, 1.2, 0.006),
     "deepseek-v4p1-flash-flex": rate(0.075, 0.6, 0),
     "deepseek-v4p1-flash-ultrafast": rate(0.375, 1.5, 0.0075),
   },
@@ -577,6 +584,448 @@ export function sumEstimates(estimates: ReadonlyArray<CostEstimate>): CostEstima
     return { status: "unavailable", usd: null, cacheSaved: null };
   }
   return total === 0 ? { status: "zero", usd: 0, cacheSaved: 0 } : { status: "ok", usd: total, cacheSaved: saved };
+}
+
+/** Standard subscription tiers offered as quick picks in the dashboard. */
+export const PLAN_PRICE_PRESETS = [20, 100, 200] as const;
+
+export type BillingRole = "subscription" | "api_key";
+
+export type PlanPriceSource = "user" | "estimated" | "none";
+
+export interface PlanPriceMeta {
+  readonly provider?: string | null;
+  readonly planName?: string | null;
+  readonly planStatus?: string | null;
+  readonly planExempt?: boolean | null;
+  readonly healthDetail?: string | null;
+}
+
+export interface EstimatedPlanPrice {
+  readonly monthlyUsd: number | null;
+  readonly basis: string;
+  readonly confidence: "inferred" | "provider_default" | "none";
+}
+
+export interface ResolvedPlanPrice {
+  readonly monthlyUsd: number | null;
+  readonly source: PlanPriceSource;
+  readonly basis: string | null;
+}
+
+export interface PlanValue {
+  readonly status: "ok" | "unconfigured" | "unavailable";
+  readonly monthlyPriceUsd: number | null;
+  readonly months: number;
+  readonly planCostUsd: number | null;
+  readonly apiEquivUsd: number | null;
+  readonly uncachedApiUsd: number | null;
+  readonly cacheSavedUsd: number | null;
+  readonly netSavedUsd: number | null;
+  readonly roiMultiple: number | null;
+  readonly partial: boolean;
+  readonly priceSource?: PlanPriceSource;
+  readonly priceBasis?: string | null;
+}
+
+export interface SavingsEntry {
+  readonly role: BillingRole;
+  readonly estimate: CostEstimate;
+  readonly monthlyPriceUsd?: number | null;
+  readonly estimatedMonthlyPriceUsd?: number | null;
+}
+
+export interface SavingsBreakdown {
+  readonly months: number;
+  readonly totalApiEquivUsd: number;
+  readonly planApiEquivUsd: number;
+  readonly planUncachedApiEquivUsd: number;
+  readonly planTotalApiEquivUsd: number;
+  readonly planCostUsd: number;
+  readonly comparablePlanCostUsd: number;
+  readonly planNetSavedUsd: number | null;
+  readonly planRoiMultiple: number | null;
+  readonly planCacheSavedUsd: number;
+  readonly configuredPlanCount: number;
+  readonly estimatedPlanCount: number;
+  readonly estimatedPlanCostUsd: number;
+  readonly unconfiguredPlanCount: number;
+  readonly comparablePlanCount: number;
+  readonly unpricedPlanCount: number;
+  readonly apiKeySpendUsd: number;
+  readonly apiKeyCacheSavedUsd: number;
+  readonly unpricedApiKeyCount: number;
+  readonly totalCacheSavedUsd: number;
+  readonly status: "ok" | "zero" | "unavailable";
+  readonly partial: boolean;
+}
+
+const DAY_MS = 86_400_000;
+
+/** Normalize a billing-month count: positive integers, defaulting to 1. */
+function normalizeMonths(months: number | undefined): number {
+  if (typeof months !== "number" || !Number.isFinite(months) || months < 1) return 1;
+  return Math.floor(months);
+}
+
+/**
+ * Whole 30-day billing cycles since tracking started, conservative (ceiling) with a
+ * minimum of one month so the first month's fee is always counted. Invalid or future
+ * timestamps fall back to one month.
+ */
+export function billingMonthsElapsed(startedAt: string | null | undefined, nowMs: number): number {
+  if (typeof startedAt !== "string" || startedAt === "" || !Number.isFinite(nowMs)) return 1;
+  const startedMs = Date.parse(startedAt);
+  if (!Number.isFinite(startedMs) || startedMs >= nowMs) return 1;
+  const days = (nowMs - startedMs) / DAY_MS;
+  if (days <= 30) return 1;
+  return Math.max(1, Math.ceil(days / 30));
+}
+
+function validMonthlyPrice(monthlyPriceUsd: number | null | undefined): number | null {
+  if (typeof monthlyPriceUsd !== "number" || !Number.isFinite(monthlyPriceUsd) || monthlyPriceUsd < 0) return null;
+  return monthlyPriceUsd;
+}
+
+type PlanEstimateRule = {
+  readonly match: RegExp;
+  readonly usd: number;
+  readonly label: string;
+};
+
+const CLAUDE_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
+  { match: /max\s*20x|20x|max.*20/, usd: 200, label: "Claude Max 20x" },
+  { match: /max\s*5x|5x|max|pro\s*max/, usd: 100, label: "Claude Max 5x" },
+  { match: /team|enterprise/, usd: 30, label: "Claude Team" },
+  { match: /free/, usd: 0, label: "Claude Free" },
+  { match: /pro|plus|standard|starter/, usd: 20, label: "Claude Pro" },
+];
+
+const OPENAI_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
+  { match: /pro/, usd: 200, label: "ChatGPT Pro" },
+  { match: /team|enterprise|business/, usd: 30, label: "ChatGPT Team" },
+  { match: /free/, usd: 0, label: "ChatGPT Free" },
+  { match: /plus|personal|go/, usd: 20, label: "ChatGPT Plus" },
+];
+
+const GOOGLE_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
+  { match: /ultra/, usd: 250, label: "Google AI Ultra" },
+  { match: /free/, usd: 0, label: "Google AI Free" },
+  { match: /pro|plus|ai\s*pro/, usd: 20, label: "Google AI Pro" },
+];
+
+const STENCIL_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
+  { match: /max/, usd: 200, label: "OMP Pass Max" },
+  { match: /team|enterprise|pro\+/, usd: 100, label: "OMP Pass Team" },
+  { match: /pro|plus|standard/, usd: 20, label: "OMP Pass Pro" },
+];
+
+const FIREWORKS_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
+  { match: /team|business/, usd: 10, label: "Fireworks Nexus Team" },
+  { match: /pro|plus/, usd: 8, label: "Fireworks Nexus Pro" },
+];
+
+const KIMI_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
+  { match: /max|pro/, usd: 100, label: "Kimi Max" },
+  { match: /free/, usd: 0, label: "Kimi Free" },
+  { match: /plus|standard|go|moonshot/, usd: 20, label: "Kimi Pro" },
+];
+
+const MAX_PLAN_TEXT = 128;
+
+const boundedPlanText = (value: string | null | undefined): string => {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  return trimmed.length > MAX_PLAN_TEXT ? trimmed.slice(0, MAX_PLAN_TEXT) : trimmed;
+};
+
+const matchTier = (rules: ReadonlyArray<PlanEstimateRule>, text: string): PlanEstimateRule | undefined =>
+  rules.find((rule) => rule.match.test(text));
+
+/**
+ * Rough monthly fee estimate for a subscription credential, inferred from the provider and
+ * plan label/tier/status the hub already knows. Returns monthlyUsd null when the provider is
+ * not a known subscription (e.g. pay-per-use API keys) or no tier can be inferred; the
+ * result is explicitly labelled as an estimate in `basis`.
+ */
+export function estimatePlanPrice(meta: PlanPriceMeta): EstimatedPlanPrice {
+  const provider = boundedPlanText(meta.provider).toLowerCase();
+  const planName = boundedPlanText(meta.planName).toLowerCase();
+  const planStatus = boundedPlanText(meta.planStatus).toLowerCase();
+  const healthDetail = boundedPlanText(meta.healthDetail);
+  if (!provider) return { monthlyUsd: null, basis: "", confidence: "none" };
+
+  const combined = `${planName} ${planStatus}`.trim();
+  const healthPlan = /^plan:\s*(.+)$/i.exec(healthDetail)?.[1]?.toLowerCase() ?? "";
+
+  if (provider === "stencil" || provider === "omp" || provider.startsWith("omp-") || provider.includes("omp pass")) {
+    if (meta.planExempt === true || planStatus === "exempt" || planStatus === "free") {
+      return { monthlyUsd: 0, basis: "OMP Pass exempt/free tier est.", confidence: "inferred" };
+    }
+    const tier = matchTier(STENCIL_TIER_RULES, combined);
+    if (tier) return { monthlyUsd: tier.usd, basis: `${tier.label} est.`, confidence: "inferred" };
+    return { monthlyUsd: 20, basis: "OMP Pass base tier est.", confidence: "provider_default" };
+  }
+  if (provider.includes("fireworks") || provider.includes("nexus")) {
+    // Official Nexus plans: Pro = $8/mo, Team = $10/seat/mo, Enterprise = usage-based.
+    if (/enterprise/.test(combined)) return { monthlyUsd: null, basis: "", confidence: "none" };
+    const tier = matchTier(FIREWORKS_TIER_RULES, combined);
+    if (tier) return { monthlyUsd: tier.usd, basis: `${tier.label} est.`, confidence: "inferred" };
+    return { monthlyUsd: 8, basis: "Fireworks Nexus Pro default est.", confidence: "provider_default" };
+  }
+  if (provider.includes("claude") || provider.includes("anthropic")) {
+    const tier = matchTier(CLAUDE_TIER_RULES, combined);
+    if (tier) return { monthlyUsd: tier.usd, basis: `${tier.label} est.`, confidence: "inferred" };
+    return { monthlyUsd: 20, basis: "Claude plan default est.", confidence: "provider_default" };
+  }
+  if (provider.includes("codex") || provider.includes("chatgpt") || provider.includes("openai")) {
+    const tier = matchTier(OPENAI_TIER_RULES, combined);
+    if (tier) return { monthlyUsd: tier.usd, basis: `${tier.label} est.`, confidence: "inferred" };
+    return { monthlyUsd: 20, basis: "ChatGPT plan default est.", confidence: "provider_default" };
+  }
+  if (provider.includes("google") || provider.includes("gemini") || provider.includes("agy") || provider.includes("antigravity")) {
+    if (provider === "gemini" || provider === "google-ai-api") {
+      return { monthlyUsd: null, basis: "", confidence: "none" };
+    }
+    const tier = matchTier(GOOGLE_TIER_RULES, combined) ?? (healthPlan ? matchTier(GOOGLE_TIER_RULES, healthPlan) : undefined);
+    if (tier) return { monthlyUsd: tier.usd, basis: `${tier.label} est.`, confidence: "inferred" };
+    if (provider === "google-ai-ultra") {
+      return { monthlyUsd: 250, basis: "Google AI Ultra default est.", confidence: "provider_default" };
+    }
+    return { monthlyUsd: 20, basis: "Google AI plan default est.", confidence: "provider_default" };
+  }
+  if (provider.includes("kimi") || provider.includes("moonshot")) {
+    const tier = matchTier(KIMI_TIER_RULES, combined);
+    if (tier) return { monthlyUsd: tier.usd, basis: `${tier.label} est.`, confidence: "inferred" };
+    return { monthlyUsd: 20, basis: "Kimi plan default est.", confidence: "provider_default" };
+  }
+  return { monthlyUsd: null, basis: "", confidence: "none" };
+}
+
+/**
+ * Resolve the monthly plan fee to display: an explicit user-configured price (including $0)
+ * always wins; otherwise fall back to the rough tier estimate when available.
+ */
+export function resolvePlanPrice(
+  userPriceUsd: number | null | undefined,
+  meta?: PlanPriceMeta,
+): ResolvedPlanPrice {
+  const userPrice = validMonthlyPrice(userPriceUsd);
+  if (userPrice !== null) return { monthlyUsd: userPrice, source: "user", basis: null };
+  if (!meta) return { monthlyUsd: null, source: "none", basis: null };
+  const estimate = estimatePlanPrice(meta);
+  if (estimate.monthlyUsd === null) return { monthlyUsd: null, source: "none", basis: null };
+  return { monthlyUsd: estimate.monthlyUsd, source: "estimated", basis: estimate.basis };
+}
+
+/**
+ * Compare a subscription's monthly fee against the API-equivalent list cost of its usage.
+ * `netSavedUsd = apiEquivUsd - planCostUsd`; cache savings are already inside apiEquivUsd
+ * and are never added again.
+ */
+export function computePlanValue(
+  estimate: CostEstimate,
+  monthlyPriceUsd: number | null | undefined,
+  months?: number,
+  options?: { readonly estimatedMonthlyPriceUsd?: number | null; readonly priceBasis?: string | null },
+): PlanValue {
+  const count = normalizeMonths(months);
+  const userPrice = validMonthlyPrice(monthlyPriceUsd);
+  const estimatedPrice = validMonthlyPrice(options?.estimatedMonthlyPriceUsd);
+  const price = userPrice !== null ? userPrice : estimatedPrice;
+  const priceSource: PlanPriceSource = userPrice !== null ? "user" : estimatedPrice !== null ? "estimated" : "none";
+  const priceBasis = priceSource === "estimated" ? (options?.priceBasis ?? "estimated") : null;
+  const apiEquivUsd = estimate.status !== "unavailable" && Number.isFinite(estimate.usd) ? estimate.usd : null;
+  const cacheSavedUsd =
+    estimate.status !== "unavailable" && Number.isFinite(estimate.cacheSaved ?? 0) ? (estimate.cacheSaved ?? 0) : null;
+  const priced = apiEquivUsd !== null && cacheSavedUsd !== null;
+  const uncachedApiUsd = apiEquivUsd !== null && cacheSavedUsd !== null ? apiEquivUsd + cacheSavedUsd : null;
+  const planCostUsd = price !== null ? price * count : null;
+  const partial = estimate.status !== "unavailable" && estimate.partial === true;
+
+  if (price === null) {
+    return {
+      status: "unconfigured",
+      monthlyPriceUsd: null,
+      months: count,
+      planCostUsd: null,
+      apiEquivUsd,
+      uncachedApiUsd,
+      cacheSavedUsd,
+      netSavedUsd: null,
+      roiMultiple: null,
+      partial,
+      priceSource,
+      priceBasis,
+    };
+  }
+  if (!priced || apiEquivUsd === null || planCostUsd === null) {
+    return {
+      status: "unavailable",
+      monthlyPriceUsd: price,
+      months: count,
+      planCostUsd,
+      apiEquivUsd: null,
+      uncachedApiUsd: null,
+      cacheSavedUsd: null,
+      netSavedUsd: null,
+      roiMultiple: null,
+      partial,
+      priceSource,
+      priceBasis,
+    };
+  }
+  return {
+    status: "ok",
+    monthlyPriceUsd: price,
+    months: count,
+    planCostUsd,
+    apiEquivUsd,
+    uncachedApiUsd,
+    cacheSavedUsd,
+    netSavedUsd: apiEquivUsd - planCostUsd,
+    roiMultiple: planCostUsd > 0 ? apiEquivUsd / planCostUsd : null,
+    partial,
+    priceSource,
+    priceBasis,
+  };
+}
+
+/** Format a signed USD amount: +$450.00, -$90.00, $0.00, +<$0.01, or — for non-finite input. */
+export function formatSignedUSD(value: number): string {
+  if (!Number.isFinite(value)) return "—";
+  if (value === 0) return "$0.00";
+  const sign = value > 0 ? "+" : "-";
+  const abs = Math.abs(value);
+  if (abs < 0.01) return `${sign}<$0.01`;
+  const formatted = new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(abs);
+  return sign + formatted;
+}
+
+/**
+ * Aggregate savings across subscriptions and API keys without double counting caching.
+ * Subscription cash savings = comparable API-equivalent usage minus comparable plan fees;
+ * unconfigured prices or unpriced models never fabricate a savings/loss number.
+ */
+export function summarizeSavings(
+  entries: ReadonlyArray<SavingsEntry>,
+  options?: { readonly months?: number },
+): SavingsBreakdown {
+  const months = normalizeMonths(options?.months);
+  let planApiEquivUsd = 0;
+  let planUncachedApiEquivUsd = 0;
+  let planTotalApiEquivUsd = 0;
+  let planCostUsd = 0;
+  let comparablePlanCostUsd = 0;
+  let estimatedPlanCostUsd = 0;
+  let planCacheSavedUsd = 0;
+  let allPlanCacheSavedUsd = 0;
+  let configuredPlanCount = 0;
+  let estimatedPlanCount = 0;
+  let unconfiguredPlanCount = 0;
+  let comparablePlanCount = 0;
+  let unpricedPlanCount = 0;
+  let apiKeySpendUsd = 0;
+  let apiKeyCacheSavedUsd = 0;
+  let unpricedApiKeyCount = 0;
+  let pricedCount = 0;
+  let partial = false;
+
+  for (const entry of entries) {
+    const estimate = entry.estimate;
+    const priced = estimate.status !== "unavailable" && Number.isFinite(estimate.usd) && Number.isFinite(estimate.cacheSaved ?? 0);
+
+    if (entry.role === "api_key") {
+      if (!priced) {
+        unpricedApiKeyCount++;
+        partial = true;
+        continue;
+      }
+      pricedCount++;
+      apiKeySpendUsd += estimate.usd;
+      apiKeyCacheSavedUsd += estimate.cacheSaved ?? 0;
+      if (estimate.partial === true) partial = true;
+      continue;
+    }
+
+    const userPrice = validMonthlyPrice(entry.monthlyPriceUsd);
+    const estimatedPrice = validMonthlyPrice(entry.estimatedMonthlyPriceUsd);
+    const price = userPrice !== null ? userPrice : estimatedPrice;
+    if (userPrice !== null) {
+      configuredPlanCount++;
+      planCostUsd += userPrice * months;
+    } else if (estimatedPrice !== null) {
+      estimatedPlanCount++;
+      planCostUsd += estimatedPrice * months;
+      estimatedPlanCostUsd += estimatedPrice * months;
+      partial = true;
+    } else {
+      unconfiguredPlanCount++;
+      partial = true;
+    }
+    if (!priced) {
+      unpricedPlanCount++;
+      partial = true;
+      continue;
+    }
+    const cacheSaved = estimate.cacheSaved ?? 0;
+    pricedCount++;
+    planTotalApiEquivUsd += estimate.usd;
+    allPlanCacheSavedUsd += cacheSaved;
+    if (price !== null) {
+      comparablePlanCount++;
+      planApiEquivUsd += estimate.usd;
+      comparablePlanCostUsd += price * months;
+      planUncachedApiEquivUsd += estimate.usd + cacheSaved;
+      planCacheSavedUsd += cacheSaved;
+    }
+    if (estimate.partial === true) partial = true;
+  }
+
+  const totalApiEquivUsd = planTotalApiEquivUsd + apiKeySpendUsd;
+  const reportedPlanCacheSavedUsd = comparablePlanCount > 0 ? planCacheSavedUsd : allPlanCacheSavedUsd;
+  const totalCacheSavedUsd = reportedPlanCacheSavedUsd + apiKeyCacheSavedUsd;
+  let status: "ok" | "zero" | "unavailable";
+  if (entries.length === 0) status = "zero";
+  else if (pricedCount === 0) status = "unavailable";
+  else status = "ok";
+
+  const planNetSavedUsd =
+    comparablePlanCount > 0 && status !== "unavailable" ? planApiEquivUsd - comparablePlanCostUsd : null;
+  const planRoiMultiple =
+    comparablePlanCostUsd > 0 && comparablePlanCount > 0 && status !== "unavailable"
+      ? planApiEquivUsd / comparablePlanCostUsd
+      : null;
+
+  return {
+    months,
+    totalApiEquivUsd,
+    planApiEquivUsd,
+    planUncachedApiEquivUsd,
+    planTotalApiEquivUsd,
+    planCostUsd,
+    comparablePlanCostUsd,
+    planNetSavedUsd,
+    planRoiMultiple,
+    planCacheSavedUsd: reportedPlanCacheSavedUsd,
+    configuredPlanCount,
+    estimatedPlanCount,
+    estimatedPlanCostUsd,
+    unconfiguredPlanCount,
+    comparablePlanCount,
+    unpricedPlanCount,
+    apiKeySpendUsd,
+    apiKeyCacheSavedUsd,
+    unpricedApiKeyCount,
+    totalCacheSavedUsd,
+    status,
+    partial,
+  };
 }
 
 export interface EstimateSummary {

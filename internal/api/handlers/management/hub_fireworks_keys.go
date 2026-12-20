@@ -2,6 +2,7 @@ package management
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -10,22 +11,55 @@ import (
 )
 
 const (
-	hubFireworksCompatName    = "fireworks"
-	hubFireworksDefaultPrefix = "fireworks"
-	hubFireworksDefaultURL    = "https://api.fireworks.ai/inference/v1"
+	hubFireworksCompatName      = "fireworks"
+	hubFireworksNexusCompatName = "fireworks-nexus"
+	hubFireworksDefaultPrefix   = "fireworks"
+	hubFireworksDefaultURL      = "https://api.fireworks.ai/inference/v1"
 )
 
-// hubFireworksKey is how the dashboard sees a Fireworks AI API key: never the key itself.
-type hubFireworksKey struct {
-	ID         string              `json:"id"`
-	Hint       string              `json:"hint"`
-	BaseURL    string              `json:"base_url,omitempty"`
-	AuthID     string              `json:"auth_id,omitempty"`
-	TokenUsage hubstats.TokenUsage `json:"token_usage"`
+func isHubFireworksCompatName(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	return strings.EqualFold(trimmed, hubFireworksCompatName) || strings.EqualFold(trimmed, hubFireworksNexusCompatName)
 }
 
-// AddHubFireworksKey adds a Fireworks AI API key to api-keys.openai-compatibility
+// normalizeHubFireworksBaseURL accepts the documented global and US-residency
+// Fireworks inference endpoints, normalizing case, trailing slashes, and default port.
+func normalizeHubFireworksBaseURL(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return hubFireworksDefaultURL, true
+	}
+	parsed, errParse := url.Parse(trimmed)
+	if errParse != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host != "api.fireworks.ai" && host != "us.api.fireworks.ai" {
+		return "", false
+	}
+	if port := parsed.Port(); port != "" && port != "443" {
+		return "", false
+	}
+	if parsed.Path != "/inference/v1" && parsed.Path != "/inference/v1/" {
+		return "", false
+	}
+	return "https://" + host + "/inference/v1", true
+}
+
+// hubFireworksKey is how the dashboard sees a Fireworks Nexus API key: never the key itself.
+type hubFireworksKey struct {
+	ID           string              `json:"id"`
+	Hint         string              `json:"hint"`
+	BaseURL      string              `json:"base_url,omitempty"`
+	AuthID       string              `json:"auth_id,omitempty"`
+	TokenUsage   hubstats.TokenUsage `json:"token_usage"`
+	PlanName     string              `json:"plan_name,omitempty"`
+	PlanPriceUSD *float64            `json:"plan_price_usd,omitempty"`
+}
+
+// AddHubFireworksKey adds a Fireworks Nexus API key to api-keys.openai-compatibility
 // under the "fireworks" provider (prefix "fireworks", default base URL https://api.fireworks.ai/inference/v1).
+// The key backs a Fireworks Nexus monthly plan; direct open-model IDs require Enterprise.
 // The key is never returned; the response carries its ID, hint, and base URL.
 func (h *Handler) AddHubFireworksKey(c *gin.Context) {
 	var body struct {
@@ -38,24 +72,34 @@ func (h *Handler) AddHubFireworksKey(c *gin.Context) {
 	}
 	key := strings.TrimSpace(body.Key)
 	if len(key) < 16 || strings.ContainsAny(key, " \t\r\n") {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "paste the whole API key from Fireworks AI"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "paste the whole API key from Fireworks Nexus"})
 		return
 	}
-	baseURL := strings.TrimRight(strings.TrimSpace(body.BaseURL), "/")
-	if baseURL == "" {
-		baseURL = hubFireworksDefaultURL
+	if strings.HasPrefix(key, "fpk_") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Fire Pass keys (fpk_...) are no longer supported. Use a Fireworks Nexus fw_... key."})
+		return
+	}
+	if !strings.HasPrefix(key, "fw_") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "paste a Fireworks Nexus API key starting with fw_"})
+		return
+	}
+	explicitBaseURL := strings.TrimSpace(body.BaseURL) != ""
+	baseURL, okBaseURL := normalizeHubFireworksBaseURL(body.BaseURL)
+	if !okBaseURL {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "base_url must be https://api.fireworks.ai/inference/v1 or https://us.api.fireworks.ai/inference/v1"})
+		return
 	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	for _, compat := range h.cfg.OpenAICompatibility {
-		if !strings.EqualFold(strings.TrimSpace(compat.Name), hubFireworksCompatName) {
+		if !isHubFireworksCompatName(compat.Name) {
 			continue
 		}
 		for _, entry := range compat.APIKeyEntries {
 			if strings.TrimSpace(entry.APIKey) == key {
-				c.JSON(http.StatusConflict, gin.H{"error": "this Fireworks AI key is already on the hub"})
+				c.JSON(http.StatusConflict, gin.H{"error": "this Fireworks Nexus key is already on the hub"})
 				return
 			}
 		}
@@ -66,16 +110,25 @@ func (h *Handler) AddHubFireworksKey(c *gin.Context) {
 
 	idx := -1
 	for i := range updated {
-		if strings.EqualFold(strings.TrimSpace(updated[i].Name), hubFireworksCompatName) {
+		if isHubFireworksCompatName(updated[i].Name) {
 			idx = i
 			break
 		}
 	}
 	if idx >= 0 {
-		if strings.TrimSpace(updated[idx].BaseURL) == "" {
+		existingBaseURL := strings.TrimSpace(updated[idx].BaseURL)
+		if existingBaseURL == "" {
 			updated[idx].BaseURL = baseURL
 		} else {
-			baseURL = strings.TrimRight(strings.TrimSpace(updated[idx].BaseURL), "/")
+			normalizedExisting, okExisting := normalizeHubFireworksBaseURL(existingBaseURL)
+			if !okExisting {
+				normalizedExisting = strings.TrimRight(existingBaseURL, "/")
+			}
+			if explicitBaseURL && normalizedExisting != baseURL {
+				c.JSON(http.StatusConflict, gin.H{"error": "Fireworks Nexus base_url conflicts with existing configured region"})
+				return
+			}
+			baseURL = strings.TrimRight(existingBaseURL, "/")
 		}
 		if strings.TrimSpace(updated[idx].Prefix) == "" && len(updated[idx].Models) == 0 {
 			updated[idx].Prefix = hubFireworksDefaultPrefix
@@ -106,7 +159,7 @@ func (h *Handler) AddHubFireworksKey(c *gin.Context) {
 	}
 }
 
-// DeleteHubFireworksKey removes every Fireworks AI key matching the given ID.
+// DeleteHubFireworksKey removes every Fireworks Nexus key matching the given ID.
 // When the last key is removed from the fireworks entry, the empty provider entry is removed too.
 func (h *Handler) DeleteHubFireworksKey(c *gin.Context) {
 	id := strings.TrimSpace(c.Param("id"))
@@ -118,7 +171,7 @@ func (h *Handler) DeleteHubFireworksKey(c *gin.Context) {
 	removed := false
 
 	for _, compat := range h.cfg.OpenAICompatibility {
-		if !strings.EqualFold(strings.TrimSpace(compat.Name), hubFireworksCompatName) {
+		if !isHubFireworksCompatName(compat.Name) {
 			updated = append(updated, compat)
 			continue
 		}
@@ -137,7 +190,7 @@ func (h *Handler) DeleteHubFireworksKey(c *gin.Context) {
 	}
 
 	if !removed {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Fireworks API key not found"})
+		c.JSON(http.StatusNotFound, gin.H{"error": "Fireworks Nexus key not found"})
 		return
 	}
 
@@ -147,11 +200,11 @@ func (h *Handler) DeleteHubFireworksKey(c *gin.Context) {
 	}
 }
 
-// hubFireworksKeys lists configured Fireworks AI keys without revealing them.
+// hubFireworksKeys lists configured Fireworks Nexus keys without revealing them.
 func hubFireworksKeys(entries []config.OpenAICompatibility) []hubFireworksKey {
 	keys := make([]hubFireworksKey, 0)
 	for _, compat := range entries {
-		if !strings.EqualFold(strings.TrimSpace(compat.Name), hubFireworksCompatName) {
+		if !isHubFireworksCompatName(compat.Name) {
 			continue
 		}
 		baseURL := strings.TrimSpace(compat.BaseURL)

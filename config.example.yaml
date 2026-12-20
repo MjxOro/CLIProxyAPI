@@ -971,6 +971,46 @@ upstream:
 #           alias: "claude-opus-4.66"
 #         - name: "kimi-k2.5"
 #           alias: "claude-opus-4.66"
+#
+#     # Fireworks Nexus (monthly subscription plan at https://nexus.fireworks.ai, not pay-as-you-go/serverless):
+#     # Pro ($8/month) and Team ($10/seat/month) include Nexus Auto (`auto`, full path
+#     # accounts/fireworks/routers/auto) plus your own Claude/ChatGPT models; Enterprise (usage-based)
+#     # also permits direct open-model IDs such as DeepSeek V4.1 Flash ultrafast.
+#     # Create a key at https://nexus.fireworks.ai/settings/api-keys (Nexus keys are separate from
+#     # platform keys created at app.fireworks.ai, though both use https://api.fireworks.ai/inference/v1).
+#     # The same fw_ key authenticates via `Authorization: Bearer` or the X-Fireworks-Api-Key header.
+#     # US residency accounts use https://us.api.fireworks.ai/inference/v1 instead of the global domain.
+#     # Anthropic Messages clients use base URL https://api.fireworks.ai/inference (POST /v1/messages);
+#     # OpenAI-compatible Chat Completions and Responses use base URL https://api.fireworks.ai/inference/v1.
+#     # Nexus Auto can also route turns to closed models when requests carry x-anthropic-api-key or
+#     # x-openai-api-key headers (or the account has Provider Keys configured).
+#     # Notes: HTTP 412 PRECONDITION_FAILED means the Fireworks platform account is suspended
+#     # (check app.fireworks.ai); HTTP 403 on direct open-model IDs means the Nexus plan is
+#     # Pro/Team and restricted to auto (Enterprise required for direct open-model IDs);
+#     # the retired firerouter/auto model ID is no longer accepted.
+#     # Model discovery uses GET https://api.fireworks.ai/v1/serverless/models?use_cases=coding
+#     # (pagination via pageToken) when models is omitted; the pin below keeps DeepSeek V4.1 Flash
+#     # ultrafast available even when the catalog cannot be fetched.
+#     - name: "fireworks"
+#       prefix: "fireworks"
+#       base-url: "https://api.fireworks.ai/inference/v1"
+#       support-prompt-cache-key: true
+#       keys:
+#         - api-key: "fw_..."
+#       models:
+#         # Optional Nexus Auto entry (available on Pro/Team plans only; `auto` is the wire model ID):
+#         # - name: "auto"
+#         #   alias: "auto"
+#         #   display-name: "Nexus Auto"
+#         #   thinking:
+#         #     levels: ["low", "medium", "high", "xhigh", "max"]
+#         - name: "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+#           alias: "deepseek-v4p1-flash-1214-ultrafast"
+#           display-name: "DeepSeek V4.1 Flash Ultrafast"
+#           max-context-length: 1048576
+#           input-modalities: [text, image]
+#           thinking:
+#             levels: ["low", "medium", "high", "max"]
 
 # END API KEY EXAMPLES
 

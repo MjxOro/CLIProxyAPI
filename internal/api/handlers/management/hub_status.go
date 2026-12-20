@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	googleaiauth "github.com/router-for-me/CLIProxyAPI/v8/internal/auth/googleai"
@@ -54,6 +56,7 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	}
 	now := time.Now().UTC()
 	activity := hubstats.Default().Snapshot()
+	planPrices := hubstats.Default().PlanPrices()
 	savedQuotas := hubstats.Default().Quotas()
 	quota := authFileQuotaContext{v8: true}
 
@@ -93,9 +96,19 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 			entry["quota_observed_at"] = quotaState.ObservedAt
 		}
 		entry["token_usage"] = activity.Accounts[auth.ID]
+		if planName := hubAccountPlanName(auth); planName != "" {
+			entry["plan_name"] = planName
+		}
+		if price, ok := planPrices[auth.ID]; ok {
+			p := price
+			entry["plan_price_usd"] = &p
+		}
 		accounts = append(accounts, entry)
 	}
 	if entry := h.hubAgyAccount(c.Request.Context(), activity.Accounts[hubAgyProvider]); entry != nil {
+		if price, ok := planPrices[hubAgyProvider]; ok {
+			entry["plan_price_usd"] = &price
+		}
 		accounts = append(accounts, entry)
 	}
 	sort.SliceStable(accounts, func(i, j int) bool {
@@ -141,7 +154,7 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 		k.AuthID = authID
 		k.TokenUsage = usage
 	}, auths, func(auth *coreauth.Auth) bool {
-		return strings.EqualFold(strings.TrimSpace(auth.Attributes["compat_name"]), hubFireworksCompatName)
+		return isHubFireworksCompatName(auth.Attributes["compat_name"])
 	}, activity.Accounts, "openai-compatibility:fireworks:")
 	attachHubKeyUsage(stencilKeys, func(k *hubStencilKey) string { return k.ID }, func(k *hubStencilKey, authID string, usage hubstats.TokenUsage) {
 		k.AuthID = authID
@@ -160,17 +173,25 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 	}
 	for i := range fireworksKeys {
 		attachModelPricing(&fireworksKeys[i].TokenUsage, hubFireworksCompatName)
+		if price, ok := planPrices[fireworksKeys[i].ID]; ok {
+			p := price
+			fireworksKeys[i].PlanPriceUSD = &p
+		}
 	}
 	for i := range stencilKeys {
 		attachModelPricing(&stencilKeys[i].TokenUsage, hubStencilCompatName)
 		attachHubStencilQuota(c.Request.Context(), &stencilKeys[i])
+		if price, ok := planPrices[stencilKeys[i].ID]; ok {
+			p := price
+			stencilKeys[i].PlanPriceUSD = &p
+		}
 	}
 	for i := range compatProviders {
 		attachModelPricing(&compatProviders[i].TokenUsage, compatProviders[i].Name)
 	}
 	totals := hubTotalUsage(activity.Accounts)
 
-	c.JSON(http.StatusOK, gin.H{
+	payload := gin.H{
 		"generated_at":     now,
 		"accounts":         accounts,
 		"machines":         machines,
@@ -182,7 +203,11 @@ func (h *Handler) GetHubStatus(c *gin.Context) {
 		"compat_providers": compatProviders,
 		"totals":           totals,
 		"rejected":         activity.Rejected,
-	})
+	}
+	if !activity.TrackingStartedAt.IsZero() {
+		payload["tracking_started_at"] = activity.TrackingStartedAt.UTC().Format(time.RFC3339Nano)
+	}
+	c.JSON(http.StatusOK, payload)
 }
 
 // GetHubHistory returns usage over time per account and machine for the dashboard charts.
@@ -307,6 +332,9 @@ func (h *Handler) hubAgyAccount(ctx context.Context, usage hubstats.TokenUsage) 
 		"quota_windows": windows,
 		"token_usage":   usage,
 	}
+	if planName := hubSanitizePlanName(agyQuota.PlanTier); planName != "" {
+		entry["plan_name"] = planName
+	}
 	if agyQuota.Email != "" {
 		entry["email"] = agyQuota.Email
 	}
@@ -317,6 +345,54 @@ func (h *Handler) hubAgyAccount(ctx context.Context, usage hubstats.TokenUsage) 
 		entry["quota_error"] = agyQuota.Error
 	}
 	return entry
+}
+
+// hubAccountPlanName returns the sanitized subscription tier recorded on an auth record:
+// codex's id_token plan_type claim, or a plan_name/plan_type/plan_tier field in metadata or
+// attributes. Empty when the credential has no plan metadata.
+func hubAccountPlanName(auth *coreauth.Auth) string {
+	if auth == nil {
+		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
+		if claims := extractCodexIDTokenClaims(auth); claims != nil {
+			if planType, _ := claims["plan_type"].(string); planType != "" {
+				return hubSanitizePlanName(planType)
+			}
+		}
+	}
+	for _, key := range []string{"plan_name", "plan_type", "plan_tier"} {
+		if auth.Metadata != nil {
+			if raw, ok := auth.Metadata[key].(string); ok {
+				if planName := hubSanitizePlanName(raw); planName != "" {
+					return planName
+				}
+			}
+		}
+		if auth.Attributes != nil {
+			if planName := hubSanitizePlanName(auth.Attributes[key]); planName != "" {
+				return planName
+			}
+		}
+	}
+	return ""
+}
+
+// hubSanitizePlanName keeps a plan label safe for the dashboard: valid UTF-8, no control
+// characters, trimmed, and bounded to 128 bytes.
+func hubSanitizePlanName(raw string) string {
+	cleaned := strings.ToValidUTF8(strings.TrimSpace(raw), "")
+	var builder strings.Builder
+	for _, r := range cleaned {
+		if unicode.IsControl(r) {
+			continue
+		}
+		if builder.Len()+utf8.RuneLen(r) > 128 {
+			break
+		}
+		builder.WriteRune(r)
+	}
+	return strings.TrimSpace(builder.String())
 }
 
 // mergeTokenUsage sums counters across two TokenUsage snapshots and retains the latest
@@ -436,7 +512,7 @@ func hubCompatProviders(entries []config.OpenAICompatibility, auths []*coreauth.
 		}
 		name := strings.TrimSpace(compat.Name)
 		lowerName := strings.ToLower(name)
-		if lowerName == "" || lowerName == hubVercelCompatName || lowerName == hubFireworksCompatName || lowerName == hubStencilCompatName {
+		if lowerName == "" || lowerName == hubVercelCompatName || lowerName == hubFireworksCompatName || lowerName == hubFireworksNexusCompatName || lowerName == hubStencilCompatName {
 			continue
 		}
 		keyCount := 0

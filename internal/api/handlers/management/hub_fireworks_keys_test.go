@@ -30,7 +30,7 @@ func callFireworksKeyHandler(t *testing.T, handler gin.HandlerFunc, method, body
 func TestHubFireworksKeysAddPersistAndRemove(t *testing.T) {
 	configFile := writeTestConfigFile(t)
 	h := &Handler{cfg: &config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{"client-key"}}}, configFilePath: configFile}
-	const key = "test-fireworks-api-key-placeholder-0001"
+	const key = "fw_test-fireworks-api-key-placeholder-0001"
 
 	rec := callFireworksKeyHandler(t, h.AddHubFireworksKey, http.MethodPost, `{"key":"  `+key+`  "}`, "")
 	if rec.Code != http.StatusCreated {
