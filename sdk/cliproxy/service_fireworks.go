@@ -169,13 +169,26 @@ func fetchFireworksModelsOnce(compat *config.OpenAICompatibility, baseURL, cache
 	ctx, cancel := context.WithTimeout(context.Background(), fireworksCatalogTimout)
 	defer cancel()
 
-	allowDirect, planKnown := fetchFireworksNexusPlan(ctx, gateway, apiKey, compat)
-
-	rows, catalogOK := fetchFireworksServerlessRows(ctx, gateway, apiKey, compat)
-	var catalog []*ModelInfo
-	if catalogOK {
-		catalog = parseFireworksServerlessModels(rows, compat.Name)
+	// Plan lookup is two sequential requests (verifyApiKey then nexusPlans) while
+	// the catalog is one. Issue both concurrently so a slow plan endpoint cannot
+	// delay the catalog past the single-flight wave.
+	type fireworksCatalogResult struct {
+		rows      []fireworksServerlessRow
+		catalogOK bool
 	}
+	catalogCh := make(chan fireworksCatalogResult, 1)
+	go func() {
+		rows, catalogOK := fetchFireworksServerlessRows(ctx, gateway, apiKey, compat)
+		catalogCh <- fireworksCatalogResult{rows: rows, catalogOK: catalogOK}
+	}()
+	allowDirect, planKnown := fetchFireworksNexusPlan(ctx, gateway, apiKey, compat)
+	catalogRes := <-catalogCh
+
+	var catalog []*ModelInfo
+	if catalogRes.catalogOK {
+		catalog = parseFireworksServerlessModels(catalogRes.rows, compat.Name)
+	}
+	catalogOK := catalogRes.catalogOK
 
 	if planKnown && !allowDirect {
 		// Confirmed PRO/TEAMS auto-only plan: stash only auto even when the catalog
