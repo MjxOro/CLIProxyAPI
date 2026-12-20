@@ -87,7 +87,7 @@ func fetchFireworksModels(compat *config.OpenAICompatibility) []*ModelInfo {
 		return nil
 	}
 	apiKey := fireworksFirstAPIKey(compat)
-	if !strings.HasPrefix(apiKey, "fw_") {
+	if !isSafeFireworksKey(apiKey) {
 		return fireworksSeedModels(compat.Name)
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(compat.BaseURL), "/")
@@ -112,6 +112,25 @@ func fetchFireworksModels(compat *config.OpenAICompatibility) []*ModelInfo {
 		return cloneModelInfos(models)
 	}
 	return cachedFireworksModelsFallback(cacheKey, compat.Name)
+}
+
+// isSafeFireworksKey mirrors nexus-cli's isSafeMintedKey: an fw_ key of visible
+// ASCII with no characters that config/template/header/shell expansion interprets.
+func isSafeFireworksKey(key string) bool {
+	if !strings.HasPrefix(key, "fw_") {
+		return false
+	}
+	for i := range len(key) {
+		c := key[i]
+		if c < 0x21 || c > 0x7e {
+			return false
+		}
+		switch c {
+		case '"', '\'', '\\', '`', '{', '}', '$':
+			return false
+		}
+	}
+	return true
 }
 
 // fireworksCatalogCacheKey scopes cache and singleflight entries by account without
@@ -253,8 +272,9 @@ func clampFireworksCatalogToAutoOnly(cacheKey, owner string, now time.Time) []*M
 	}
 	fireworksCatalogMu.Lock()
 	if existing, ok := fireworksCatalogCache[cacheKey]; ok && existing.fetched.After(now) {
+		out := cloneModelInfos(existing.models)
 		fireworksCatalogMu.Unlock()
-		return autoOnly
+		return out
 	}
 	fireworksCatalogCache[cacheKey] = fireworksCatalogCacheEntry{
 		models:  cloneModelInfos(autoOnly),
@@ -364,15 +384,23 @@ func fetchFireworksNexusPlan(ctx context.Context, gateway, apiKey string, compat
 		log.Warnf("fireworks: nexusPlans response contained no plans")
 		return false, false
 	}
-	for _, plan := range parsed.NexusPlans {
-		tier := strings.ToUpper(strings.TrimSpace(plan.Tier))
-		state := strings.ToUpper(strings.TrimSpace(plan.State))
-		if tier == "ENTERPRISE" {
-			return true, true
+	// nexusPlans is newest-first. Gate on the current plan: the first non-ENDED
+	// entry, else the newest entry. Historical ENDED ENTERPRISE plans and
+	// superseded allowModelChoice flags must never unlock direct open models.
+	plan := parsed.NexusPlans[0]
+	for _, candidate := range parsed.NexusPlans {
+		if strings.ToUpper(strings.TrimSpace(candidate.State)) != "ENDED" {
+			plan = candidate
+			break
 		}
-		if (state == "ACTIVE" || state == "CANCELING") && plan.AllowModelChoice {
-			return true, true
-		}
+	}
+	tier := strings.ToUpper(strings.TrimSpace(plan.Tier))
+	state := strings.ToUpper(strings.TrimSpace(plan.State))
+	if tier == "ENTERPRISE" {
+		return true, true
+	}
+	if (state == "ACTIVE" || state == "CANCELING") && plan.AllowModelChoice {
+		return true, true
 	}
 	return false, true
 }

@@ -988,6 +988,11 @@ upstream:
 #     # (check app.fireworks.ai); HTTP 403 on direct open-model IDs means the Nexus plan is
 #     # Pro/Team and restricted to auto (Enterprise required for direct open-model IDs);
 #     # the retired firerouter/auto model ID is no longer accepted.
+#     # Service Account API keys are created in the web app (nexus.fireworks.ai/settings/api-keys);
+#     # Nexus CLI-minted browser sign-in keys last 7 days and rotate on re-sign-in.
+#     # nexusPlans is newest-first; only the current non-ENDED plan gates direct open models.
+#     # Behind a gateway, the response header x-firerouter-served-model names the model that
+#     # actually served an `auto` turn (the response model field reports `auto`).
 #     # Model discovery uses GET https://api.fireworks.ai/v1/serverless/models?use_cases=coding
 #     # (pagination via pageToken) when models is omitted; the pin below keeps DeepSeek V4.1 Flash
 #     # ultrafast available even when the catalog cannot be fetched.

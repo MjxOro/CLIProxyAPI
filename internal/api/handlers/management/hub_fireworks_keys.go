@@ -24,6 +24,23 @@ func isHubFireworksCompatName(name string) bool {
 
 // normalizeHubFireworksBaseURL accepts the documented global and US-residency
 // Fireworks inference endpoints, normalizing case, trailing slashes, and default port.
+// isSafeHubFireworksKey mirrors nexus-cli's isSafeMintedKey: visible ASCII only,
+// rejecting quotes, backslash, backtick, braces, and $ that template/shell
+// expansion would interpret.
+func isSafeHubFireworksKey(key string) bool {
+	for i := range len(key) {
+		c := key[i]
+		if c < 0x21 || c > 0x7e {
+			return false
+		}
+		switch c {
+		case '"', '\'', '\\', '`', '{', '}', '$':
+			return false
+		}
+	}
+	return true
+}
+
 func normalizeHubFireworksBaseURL(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -73,6 +90,10 @@ func (h *Handler) AddHubFireworksKey(c *gin.Context) {
 	key := strings.TrimSpace(body.Key)
 	if len(key) < 16 || strings.ContainsAny(key, " \t\r\n") {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "paste the whole API key from Fireworks Nexus"})
+		return
+	}
+	if !isSafeHubFireworksKey(key) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Fireworks Nexus key contains unsupported characters"})
 		return
 	}
 	if strings.HasPrefix(key, "fpk_") {
