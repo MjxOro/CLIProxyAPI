@@ -2,10 +2,8 @@
 
 import { ChevronDown, LogIn, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { errorMessage, run } from "@/lib/api/client";
-import { approveDevice, denyDevice, lookupDevice, type DeviceLoginLookup } from "@/lib/api/device";
-import * as Result from "effect/Result";
+import { useState, type FormEvent, type ReactNode } from "react";
+import { errorMessage } from "@/lib/api/client";
 import type { ApiError } from "@/lib/api/errors";
 import { addFireworksKey, removeFireworksKey } from "@/lib/api/fireworks";
 import { addGeminiKey, removeGeminiKey } from "@/lib/api/gemini";
@@ -17,7 +15,6 @@ import { useNow } from "@/lib/hooks/useNow";
 import { apiQueryFn } from "@/lib/query";
 import { useHub, useHubData } from "@/lib/hub-context";
 import { accountTitle, healthOf, needsSignIn, providerLabel, PROVIDER_LOGIN, PROVIDERS } from "@/lib/domain";
-import { local, relative } from "@/lib/format";
 import { useFlow } from "../flow";
 import { AgyCard } from "../agy";
 import { QuotaAsOf } from "../quota";
@@ -794,133 +791,6 @@ function AgySection() {
   );
 }
 
-function DeviceApprovalCard() {
-  const { hub: resource } = useHub();
-  const [userCode, setUserCode] = useState("");
-  const [lookup, setLookup] = useState<DeviceLoginLookup | undefined>(undefined);
-  const [machineName, setMachineName] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState("");
-
-  const load = async (raw: string) => {
-    const code = raw.trim().toUpperCase();
-    if (!code) return;
-    setError("");
-    setDone("");
-    setBusy(true);
-    const result = await run(lookupDevice(code));
-    setBusy(false);
-    if (Result.isSuccess(result)) {
-      setLookup(result.success);
-      if (result.success.name) setMachineName(result.success.name);
-    } else {
-      setLookup(undefined);
-      setError(`No pending sign-in for ${code}: ${errorMessage(result.failure)}`);
-    }
-  };
-
-  useEffect(() => {
-    const code = new URLSearchParams(window.location.search).get("code");
-    if (!code) return;
-    const normalized = code.trim().toUpperCase();
-    setUserCode(normalized);
-    void load(normalized);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const approve = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!lookup) return;
-    setBusy(true);
-    const result = await run(approveDevice(lookup.user_code, machineName.trim().toLowerCase()));
-    setBusy(false);
-    if (Result.isSuccess(result)) {
-      setDone(`Approved ${lookup.user_code} for ${machineName.trim().toLowerCase()}. The terminal will finish signing in.`);
-      setLookup(undefined);
-      resource.refresh();
-    } else {
-      setError(`Approve failed: ${errorMessage(result.failure)}`);
-    }
-  };
-
-  const deny = async () => {
-    if (!lookup) return;
-    setBusy(true);
-    const result = await run(denyDevice(lookup.user_code));
-    setBusy(false);
-    if (Result.isSuccess(result)) {
-      setDone(`Denied ${lookup.user_code}.`);
-      setLookup(undefined);
-    } else {
-      setError(`Deny failed: ${errorMessage(result.failure)}`);
-    }
-  };
-
-  return (
-    <Card className="mb-4">
-      <h2 className="font-medium">Approve a terminal sign-in</h2>
-      <p className="mt-1 text-[12px] text-muted">
-        Run <code className="font-mono">cliproxy-login</code> on a machine, then approve the code it shows here.
-      </p>
-      <form
-        className="mt-3 flex flex-col gap-2 sm:flex-row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void load(userCode);
-        }}
-      >
-        <Input
-          id="device-code"
-          label="Code"
-          type="text"
-          placeholder="XXXX-XXXX"
-          autoCapitalize="characters"
-          autoComplete="off"
-          spellCheck={false}
-          value={userCode}
-          onChange={(e) => setUserCode(e.target.value)}
-        />
-        <Button type="submit" variant="secondary" busy={busy}>
-          Look up
-        </Button>
-      </form>
-      {error ? (
-        <div className="mt-3">
-          <ErrorNote>{error}</ErrorNote>
-        </div>
-      ) : null}
-      {done ? <p className="mt-3 text-[13px] text-ok">{done}</p> : null}
-      {lookup ? (
-        <form className="mt-3 grid gap-3 border-t border-line pt-3" onSubmit={(e) => void approve(e)}>
-          <p className="text-[13px]">
-            Code <code className="font-mono">{lookup.user_code}</code> is {lookup.state}
-            {lookup.expires_at ? ` (expires ${local(lookup.expires_at)})` : ""}.
-          </p>
-          <Input
-            id="device-name"
-            label="Machine name"
-            type="text"
-            placeholder="laptop"
-            required
-            maxLength={24}
-            value={machineName}
-            onChange={(e) => setMachineName(e.target.value)}
-          />
-          <div className="flex flex-wrap gap-2">
-            <Button type="submit" variant="primary" busy={busy}>
-              Approve
-            </Button>
-            <Button type="button" variant="danger" busy={busy} onClick={() => void deny()}>
-              Deny
-            </Button>
-          </div>
-        </form>
-      ) : null}
-    </Card>
-  );
-}
-
 export function SubscriptionsView() {
   const hub = useHubData();
   const now = useNow(15_000);
@@ -957,7 +827,6 @@ export function SubscriptionsView() {
         </Button>
       </PageHeading>
 
-      <DeviceApprovalCard />
       {connecting ? <ConnectPanel onClose={() => setConnecting(false)} onError={setError} /> : null}
       {error ? (
         <div className="mb-3">

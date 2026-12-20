@@ -217,14 +217,6 @@ if command -v go >/dev/null; then
 	mkdir -p "$HOME/.local/bin"
 	tmp_bin="$HOME/.local/bin/cliproxy-agent-login.new.$$"
 	(cd "$src" && go build -o "$tmp_bin" ./cmd/agent-login)
-	tmp_login="$HOME/.local/bin/cliproxy-login.new.$$"
-	(cd "$src" && go build -o "$tmp_login" ./cmd/cliproxy-login)
-	if [[ ! -f "$HOME/.local/bin/cliproxy-login" ]] || ! cmp -s "$tmp_login" "$HOME/.local/bin/cliproxy-login"; then
-		mv -f "$tmp_login" "$HOME/.local/bin/cliproxy-login"
-		log "installed cliproxy-login"
-	else
-		rm -f "$tmp_login"
-	fi
 
 	helper_changed=0
 	if [[ ! -f "$HOME/.local/bin/cliproxy-agent-login" ]]; then

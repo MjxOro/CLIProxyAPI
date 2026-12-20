@@ -522,9 +522,6 @@ func shouldLogRequest(path string) bool {
 	if strings.HasPrefix(path, "/v0/management") || strings.HasPrefix(path, "/v8/management") || strings.HasPrefix(path, "/management") {
 		return false
 	}
-	if strings.HasPrefix(path, "/v1/auth/device") {
-		return false
-	}
 
 	return true
 }
