@@ -134,6 +134,13 @@ func (s *Server) setupRoutes() {
 	s.engine.POST("/v1/realtime/calls/:call_id/reject", standardAuth, s.codexLiveHandler.HandleSIPControl)
 	s.engine.POST("/v1/realtime/calls/:call_id/refer", standardAuth, s.codexLiveHandler.HandleSIPControl)
 
+	// Browser-approved terminal login (RFC 8628 device flow). Public by design:
+	// minting requires an authenticated approval on the hub.
+	if s.mgmt != nil {
+		s.engine.POST("/v1/auth/device/start", s.mgmt.DeviceLoginStart)
+		s.engine.POST("/v1/auth/device/token", s.mgmt.DeviceLoginToken)
+	}
+
 	openaiV1 := s.engine.Group("/openai/v1")
 	openaiV1.Use(AuthMiddleware(s.accessManager))
 	{

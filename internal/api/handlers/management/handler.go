@@ -65,6 +65,17 @@ type Handler struct {
 	siwcOAuthFactory        func(*config.Config) siwcOAuthService
 	siwcCommitMu            sync.Mutex
 	pluginLoginSaveMu       sync.Mutex
+	deviceStoreOnce         sync.Once
+	deviceStoreRef          *deviceLoginStore
+}
+
+func (h *Handler) deviceStore() *deviceLoginStore {
+	h.deviceStoreOnce.Do(func() {
+		if h.deviceStoreRef == nil {
+			h.deviceStoreRef = newDeviceLoginStore()
+		}
+	})
+	return h.deviceStoreRef
 }
 
 type configReloadSnapshot struct {
