@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/api/hubweb"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/hubstats"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
@@ -27,6 +28,8 @@ const (
 	deviceOracleLookupPath  = "/v8/management/access/device/"
 	deviceOracleApprovePath = "/v8/management/access/device/approve"
 	deviceOracleDenyPath    = "/v8/management/access/device/deny"
+	deviceOracleApprovalURI = "/hub/subscriptions/"
+	deviceOracleKeysPageURI = "/hub/keys/"
 	deviceOracleGateSecret  = "oracle-gate-secret-0123456789abcdef0123456789"
 	deviceOracleExistingKey = "existing-0123456789abcdef0123456789abcdef"
 )
@@ -165,12 +168,12 @@ func TestDeviceLoginOracle_HappyPathAndSingleUse(t *testing.T) {
 	if start.ExpiresIn <= 0 || start.ExpiresIn > 600 || start.Interval < 5 {
 		t.Fatalf("unexpected ttl/interval: expires_in=%d interval=%d", start.ExpiresIn, start.Interval)
 	}
-	if start.VerificationURI != "/hub/keys/" || strings.Contains(start.VerificationURIComplete, start.DeviceCode) {
-		t.Fatalf("bad verification URIs: uri=%q complete=%q", start.VerificationURI, start.VerificationURIComplete)
+	if start.VerificationURI != deviceOracleApprovalURI || strings.Contains(start.VerificationURIComplete, start.DeviceCode) {
+		t.Fatalf("bad verification URIs: uri=%q complete=%q (want %s)", start.VerificationURI, start.VerificationURIComplete, deviceOracleApprovalURI)
 	}
 	parsedComplete, errParse := url.Parse(start.VerificationURIComplete)
-	if errParse != nil || parsedComplete.Query().Get("code") != start.UserCode {
-		t.Fatalf("verification_uri_complete %q missing code=%s", start.VerificationURIComplete, start.UserCode)
+	if errParse != nil || parsedComplete.Path != deviceOracleApprovalURI || parsedComplete.Query().Get("code") != start.UserCode {
+		t.Fatalf("verification_uri_complete %q must target %s?code=%s", start.VerificationURIComplete, deviceOracleApprovalURI, start.UserCode)
 	}
 
 	lookup := deviceOracleReq(s, http.MethodGet, deviceOracleLookupPath+start.UserCode, nil, "198.51.100.2", deviceOracleGateHeaders())
@@ -410,5 +413,59 @@ func TestDeviceLoginOracle_PersistFailureRollsBack(t *testing.T) {
 	retry := deviceOracleReq(s, http.MethodPost, deviceOracleTokenPath, map[string]string{"device_code": start.DeviceCode}, "198.51.100.1", nil)
 	if retry.Code != http.StatusOK || !strings.Contains(retry.Body.String(), "retrybox-") {
 		t.Fatalf("retry after save recovery = %d body=%s, want 200 with key", retry.Code, retry.Body.String())
+	}
+}
+
+var deviceOracleChunkRe = regexp.MustCompile(`/_next/static/chunks/[^"'\s<>\\]+\.js`)
+
+func deviceOracleFetchChunks(t *testing.T, s *Server, pagePath string) string {
+	t.Helper()
+	pageRec := httptest.NewRecorder()
+	s.engine.ServeHTTP(pageRec, httptest.NewRequest(http.MethodGet, pagePath, nil))
+	if pageRec.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200", pagePath, pageRec.Code)
+	}
+	matches := deviceOracleChunkRe.FindAllString(pageRec.Body.String(), -1)
+	if len(matches) == 0 {
+		t.Fatalf("GET %s HTML referenced no /_next/static/chunks/*.js assets", pagePath)
+	}
+	seen := make(map[string]struct{}, len(matches))
+	var combined strings.Builder
+	for _, chunkPath := range matches {
+		if _, dup := seen[chunkPath]; dup {
+			continue
+		}
+		seen[chunkPath] = struct{}{}
+		rec := httptest.NewRecorder()
+		s.engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, chunkPath, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", chunkPath, rec.Code)
+		}
+		combined.WriteString(rec.Body.String())
+		combined.WriteByte('\n')
+	}
+	return combined.String()
+}
+
+// Covers TLA+ ApprovalUIOnlyOnSubscriptions and VerificationTargetsSubscriptions against the embedded hub build.
+func TestDeviceLoginOracle_EmbeddedHubApprovalRoute(t *testing.T) {
+	s := newTestServer(t)
+	s.managementRoutesEnabled.Store(true)
+	if !hubweb.Built() {
+		t.Fatal("hubweb.Built() = false; run `bun run build` in web/hub so internal/api/hubweb/dist is updated")
+	}
+
+	subsChunks := deviceOracleFetchChunks(t, s, deviceOracleApprovalURI)
+	for _, needle := range []string{"Approve a terminal sign-in", "/access/device/approve", "/access/device/deny"} {
+		if !strings.Contains(subsChunks, needle) {
+			t.Fatalf("embedded %s bundle missing %q", deviceOracleApprovalURI, needle)
+		}
+	}
+
+	keysChunks := deviceOracleFetchChunks(t, s, deviceOracleKeysPageURI)
+	for _, forbidden := range []string{"Approve a terminal sign-in", "/access/device/approve", "/access/device/deny"} {
+		if strings.Contains(keysChunks, forbidden) {
+			t.Fatalf("embedded %s bundle must not contain %q (moved to %s)", deviceOracleKeysPageURI, forbidden, deviceOracleApprovalURI)
+		}
 	}
 }

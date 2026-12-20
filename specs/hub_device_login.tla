@@ -2,9 +2,11 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-    Workers,    \* {"w1", "w2"} concurrent CLI pollers hitting /v1/auth/device/token
-    Codes,      \* {"u1", "u2"} tiny user_code alphabet space to force collisions
-    MaxCap      \* 2 maximum active (non-terminal) sessions in memory
+    Workers,        \* {"w1", "w2"} concurrent CLI pollers hitting /v1/auth/device/token
+    Codes,          \* {"u1", "u2"} tiny user_code alphabet space to force collisions
+    MaxCap,         \* 2 maximum active (non-terminal) sessions in memory
+    Routes,         \* {"subscriptions", "keys"} hub dashboard routes
+    ApprovalRoute   \* "subscriptions" canonical route hosting DeviceApprovalCard & verification_uri
 
 ActiveStates == {"pending", "approved", "redeeming"}
 TerminalStates == {"redeemed", "denied", "expired"}
@@ -12,6 +14,9 @@ TerminalStates == {"redeemed", "denied", "expired"}
 VARIABLES
     state,              \* {"empty", "pending", "approved", "redeeming", "redeemed", "denied", "expired"}
     code,               \* {"none"} \cup Codes
+    verifyRoute,        \* {"none"} \cup Routes returned by POST /v1/auth/device/start
+    uiMountedRoutes,    \* SUBSET Routes where DeviceApprovalCard is mounted
+    activeTab,          \* Routes currently open in the operator's browser
     slot2State,         \* {"empty", "active"} (models sibling session for capacity & user_code collision)
     slot2Code,          \* {"none"} \cup Codes
     authApproved,       \* TRUE iff an authenticated management caller approved the session
@@ -23,9 +28,9 @@ VARIABLES
     returnedCount,      \* 0..2 machine keys returned over HTTP for focal session
     mintedAfterExpiry   \* TRUE if a key was ever claimed after expiry
 
-vars == <<state, code, slot2State, slot2Code, authApproved, isExpired,
-          nameTaken, claimant, wState, persistedCount, returnedCount,
-          mintedAfterExpiry>>
+vars == <<state, code, verifyRoute, uiMountedRoutes, activeTab, slot2State,
+          slot2Code, authApproved, isExpired, nameTaken, claimant, wState,
+          persistedCount, returnedCount, mintedAfterExpiry>>
 
 ActiveCount ==
     (IF state \in ActiveStates THEN 1 ELSE 0) +
@@ -34,6 +39,9 @@ ActiveCount ==
 TypeOK ==
     /\ state \in {"empty"} \cup ActiveStates \cup TerminalStates
     /\ code \in {"none"} \cup Codes
+    /\ verifyRoute \in {"none"} \cup Routes
+    /\ uiMountedRoutes \subseteq Routes
+    /\ activeTab \in Routes
     /\ slot2State \in {"empty", "active"}
     /\ slot2Code \in {"none"} \cup Codes
     /\ authApproved \in BOOLEAN
@@ -48,6 +56,9 @@ TypeOK ==
 Init ==
     /\ state = "empty"
     /\ code = "none"
+    /\ verifyRoute = "none"
+    /\ uiMountedRoutes = {ApprovalRoute}
+    /\ activeTab = "keys"
     /\ slot2State = "empty"
     /\ slot2Code = "none"
     /\ authApproved = FALSE
@@ -67,18 +78,21 @@ StartSibling(u) ==
     /\ (state \in ActiveStates => u # code)
     /\ slot2State' = "active"
     /\ slot2Code' = u
-    /\ UNCHANGED <<state, code, authApproved, isExpired, nameTaken, claimant,
-                   wState, persistedCount, returnedCount, mintedAfterExpiry>>
+    /\ UNCHANGED <<state, code, verifyRoute, uiMountedRoutes, activeTab,
+                   authApproved, isExpired, nameTaken, claimant, wState,
+                   persistedCount, returnedCount, mintedAfterExpiry>>
 
 \* Expire/purge sibling session.
 ClearSibling ==
     /\ slot2State = "active"
     /\ slot2State' = "empty"
     /\ slot2Code' = "none"
-    /\ UNCHANGED <<state, code, authApproved, isExpired, nameTaken, claimant,
-                   wState, persistedCount, returnedCount, mintedAfterExpiry>>
+    /\ UNCHANGED <<state, code, verifyRoute, uiMountedRoutes, activeTab,
+                   authApproved, isExpired, nameTaken, claimant, wState,
+                   persistedCount, returnedCount, mintedAfterExpiry>>
 
-\* Start focal device session: enforces bounded capacity and retries on user_code collision.
+\* Start focal device session: enforces bounded capacity, retries on user_code collision,
+\* and emits verification_uri targeting ApprovalRoute (/hub/subscriptions/).
 StartFocal(u) ==
     /\ state = "empty"
     /\ ActiveCount < MaxCap
@@ -86,9 +100,30 @@ StartFocal(u) ==
     /\ (slot2State = "active" => u # slot2Code)
     /\ state' = "pending"
     /\ code' = u
+    /\ verifyRoute' = ApprovalRoute
     /\ authApproved' = FALSE
     /\ isExpired' = FALSE
-    /\ UNCHANGED <<slot2State, slot2Code, nameTaken, claimant,
+    /\ UNCHANGED <<uiMountedRoutes, activeTab, slot2State, slot2Code,
+                   nameTaken, claimant, wState, persistedCount, returnedCount,
+                   mintedAfterExpiry>>
+
+\* Operator clicks verification_uri_complete (?code=...): navigates to verifyRoute without auto-approving.
+OpenVerifyLink ==
+    /\ state \in {"pending", "approved"}
+    /\ verifyRoute # "none"
+    /\ activeTab # verifyRoute
+    /\ activeTab' = verifyRoute
+    /\ UNCHANGED <<state, code, verifyRoute, uiMountedRoutes, slot2State,
+                   slot2Code, authApproved, isExpired, nameTaken, claimant,
+                   wState, persistedCount, returnedCount, mintedAfterExpiry>>
+
+\* Operator switches between hub dashboard tabs without mutating session state.
+SwitchTab(r) ==
+    /\ r \in Routes
+    /\ r # activeTab
+    /\ activeTab' = r
+    /\ UNCHANGED <<state, code, verifyRoute, uiMountedRoutes, slot2State,
+                   slot2Code, authApproved, isExpired, nameTaken, claimant,
                    wState, persistedCount, returnedCount, mintedAfterExpiry>>
 
 \* Clock crosses TTL boundary for focal session.
@@ -99,33 +134,40 @@ ExpireClock ==
     /\ IF state \in {"pending", "approved"}
        THEN state' = "expired"
        ELSE UNCHANGED state
-    /\ UNCHANGED <<code, slot2State, slot2Code, authApproved, nameTaken,
-                   claimant, wState, persistedCount, returnedCount, mintedAfterExpiry>>
+    /\ UNCHANGED <<code, verifyRoute, uiMountedRoutes, activeTab, slot2State,
+                   slot2Code, authApproved, nameTaken, claimant, wState,
+                   persistedCount, returnedCount, mintedAfterExpiry>>
 
-\* Authenticated management caller approves a non-expired pending session.
+\* Authenticated management caller approves a non-expired pending session from the mounted approval UI.
 AuthApprove ==
     /\ state = "pending"
     /\ ~isExpired
+    /\ activeTab \in uiMountedRoutes
+    /\ activeTab = verifyRoute
     /\ state' = "approved"
     /\ authApproved' = TRUE
-    /\ UNCHANGED <<code, slot2State, slot2Code, isExpired, nameTaken,
-                   claimant, wState, persistedCount, returnedCount, mintedAfterExpiry>>
+    /\ UNCHANGED <<code, verifyRoute, uiMountedRoutes, activeTab, slot2State,
+                   slot2Code, isExpired, nameTaken, claimant, wState,
+                   persistedCount, returnedCount, mintedAfterExpiry>>
 
-\* Authenticated management caller denies a non-expired pending session.
+\* Authenticated management caller denies a non-expired pending session from the mounted approval UI.
 AuthDeny ==
     /\ state = "pending"
     /\ ~isExpired
+    /\ activeTab \in uiMountedRoutes
     /\ state' = "denied"
-    /\ UNCHANGED <<code, slot2State, slot2Code, authApproved, isExpired, nameTaken,
-                   claimant, wState, persistedCount, returnedCount, mintedAfterExpiry>>
+    /\ UNCHANGED <<code, verifyRoute, uiMountedRoutes, activeTab, slot2State,
+                   slot2Code, authApproved, isExpired, nameTaken, claimant,
+                   wState, persistedCount, returnedCount, mintedAfterExpiry>>
 
 \* Another admin concurrently creates the same machine name via POST /v8/management/access/machines.
 ExternalCreateSameName ==
     /\ state \in {"pending", "approved", "redeeming"}
     /\ ~nameTaken
     /\ nameTaken' = TRUE
-    /\ UNCHANGED <<state, code, slot2State, slot2Code, authApproved, isExpired,
-                   claimant, wState, persistedCount, returnedCount, mintedAfterExpiry>>
+    /\ UNCHANGED <<state, code, verifyRoute, uiMountedRoutes, activeTab,
+                   slot2State, slot2Code, authApproved, isExpired, claimant,
+                   wState, persistedCount, returnedCount, mintedAfterExpiry>>
 
 \* Atomic CAS claim on POST /v1/auth/device/token: approved -> redeeming.
 \* Only one worker can hold claimant; expired or unapproved sessions cannot be claimed.
@@ -139,16 +181,18 @@ ClaimRedeem(w) ==
     /\ claimant' = w
     /\ wState' = [wState EXCEPT ![w] = "redeeming"]
     /\ mintedAfterExpiry' = (mintedAfterExpiry \/ isExpired)
-    /\ UNCHANGED <<code, slot2State, slot2Code, authApproved, isExpired,
-                   nameTaken, persistedCount, returnedCount>>
+    /\ UNCHANGED <<code, verifyRoute, uiMountedRoutes, activeTab, slot2State,
+                   slot2Code, authApproved, isExpired, nameTaken,
+                   persistedCount, returnedCount>>
 
 \* Losing concurrent poller observes non-approved state and returns without minting.
 RejectRedeem(w) ==
     /\ wState[w] = "idle"
     /\ state \in {"pending", "redeeming", "redeemed", "denied", "expired"}
     /\ wState' = [wState EXCEPT ![w] = "failed"]
-    /\ UNCHANGED <<state, code, slot2State, slot2Code, authApproved, isExpired,
-                   nameTaken, claimant, persistedCount, returnedCount, mintedAfterExpiry>>
+    /\ UNCHANGED <<state, code, verifyRoute, uiMountedRoutes, activeTab,
+                   slot2State, slot2Code, authApproved, isExpired, nameTaken,
+                   claimant, persistedCount, returnedCount, mintedAfterExpiry>>
 
 \* Claim winner checks config.yaml under h.mu and persists the minted key before responding.
 CommitSuccess(w) ==
@@ -161,8 +205,9 @@ CommitSuccess(w) ==
     /\ state' = "redeemed"
     /\ claimant' = "none"
     /\ wState' = [wState EXCEPT ![w] = "got_key"]
-    /\ UNCHANGED <<code, slot2State, slot2Code, authApproved, isExpired,
-                   nameTaken, mintedAfterExpiry>>
+    /\ UNCHANGED <<code, verifyRoute, uiMountedRoutes, activeTab, slot2State,
+                   slot2Code, authApproved, isExpired, nameTaken,
+                   mintedAfterExpiry>>
 
 \* Claim winner sees config save failure: rolls back h.cfg.APIKeys, returns no key.
 \* Reverts to approved only if not expired; otherwise transitions to expired.
@@ -173,8 +218,9 @@ CommitPersistFail(w) ==
     /\ state' = IF isExpired THEN "expired" ELSE "approved"
     /\ claimant' = "none"
     /\ wState' = [wState EXCEPT ![w] = "idle"]
-    /\ UNCHANGED <<code, slot2State, slot2Code, authApproved, isExpired,
-                   nameTaken, persistedCount, returnedCount, mintedAfterExpiry>>
+    /\ UNCHANGED <<code, verifyRoute, uiMountedRoutes, activeTab, slot2State,
+                   slot2Code, authApproved, isExpired, nameTaken,
+                   persistedCount, returnedCount, mintedAfterExpiry>>
 
 \* Claim winner sees duplicate machine name under h.mu: refuses mint and marks session denied.
 CommitNameConflict(w) ==
@@ -185,8 +231,9 @@ CommitNameConflict(w) ==
     /\ state' = "denied"
     /\ claimant' = "none"
     /\ wState' = [wState EXCEPT ![w] = "failed"]
-    /\ UNCHANGED <<code, slot2State, slot2Code, authApproved, isExpired,
-                   nameTaken, persistedCount, returnedCount, mintedAfterExpiry>>
+    /\ UNCHANGED <<code, verifyRoute, uiMountedRoutes, activeTab, slot2State,
+                   slot2Code, authApproved, isExpired, nameTaken,
+                   persistedCount, returnedCount, mintedAfterExpiry>>
 
 Terminated ==
     /\ state \in TerminalStates
@@ -198,6 +245,8 @@ Next ==
     \/ \E u \in Codes : StartSibling(u)
     \/ ClearSibling
     \/ \E u \in Codes : StartFocal(u)
+    \/ OpenVerifyLink
+    \/ \E r \in Routes : SwitchTab(r)
     \/ ExpireClock
     \/ AuthApprove
     \/ AuthDeny
@@ -250,14 +299,36 @@ UniqueActiveUserCodes ==
 NoNameConflictMint ==
     (state = "redeemed") => ~nameTaken
 
+\* 9. Device flow verification URIs always point to the Subscriptions route (/hub/subscriptions/).
+VerificationTargetsSubscriptions ==
+    (state # "empty") => (verifyRoute = ApprovalRoute)
+
+\* 10. Approval UI is mounted exclusively on Subscriptions, never on API keys (/hub/keys/).
+ApprovalUIOnlyOnSubscriptions ==
+    uiMountedRoutes = {ApprovalRoute}
+
 \* --- TEMPORAL ACTION PROPERTIES ---
 
-\* 9. Terminal states (redeemed, denied, expired) are absorbing (no replay or resurrection).
+\* 11. Terminal states (redeemed, denied, expired) are absorbing (no replay or resurrection).
 TerminalStatesAbsorbing ==
     [][(state \in TerminalStates) => (state' = state)]_vars
 
-\* 10. Key counts are monotonically non-decreasing.
+\* 12. Key counts are monotonically non-decreasing.
 MonotonicMintCounts ==
     [][persistedCount' >= persistedCount /\ returnedCount' >= returnedCount]_vars
+
+\* 13. Approvals only occur on the Subscriptions route where the UI is mounted and targeted.
+ApproveActionOnlyOnSubscriptions ==
+    [][(state = "pending" /\ state' = "approved") =>
+        (activeTab = ApprovalRoute /\ verifyRoute = ApprovalRoute /\ ApprovalRoute \in uiMountedRoutes)]_vars
+
+\* 14. Denials only occur on the Subscriptions route where the UI is mounted.
+DenyActionOnlyOnSubscriptions ==
+    [][(state = "pending" /\ state' = "denied") =>
+        (activeTab = ApprovalRoute /\ ApprovalRoute \in uiMountedRoutes)]_vars
+
+\* 15. Visiting /hub/subscriptions/?code=... or switching tabs never auto-approves or mutates state.
+NoAutoApproveOnVisit ==
+    [][(activeTab' # activeTab) => (state' = state /\ authApproved' = authApproved)]_vars
 
 ====

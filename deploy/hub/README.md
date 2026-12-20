@@ -107,8 +107,8 @@ with hourly and daily charts per account and machine, Subscriptions, Agents, API
 - **Create an API key** for each machine, server or agent, and copy the setup it shows.
   Revoke keys you no longer use.
 - **Sign a terminal in from the browser**: run `cliproxy-login` on the machine. It prints
-  a `/hub/keys/?code=XXXX-XXXX` link and code; approve it under **API keys → Approve a
-  terminal sign-in** here (Google sign-in required), and the CLI writes the new key to
+  a `/hub/subscriptions/?code=XXXX-XXXX` link and code; approve it under **Accounts →
+  Approve a terminal sign-in** here (Google sign-in required), and the CLI writes the new key to
   `~/.config/cliproxy/api-key`. Endpoints: public `POST /v1/auth/device/start` and
   `POST /v1/auth/device/token`; management-gated `GET /v8/management/access/device/:code`,
   `POST /v8/management/access/device/approve`, and `POST /v8/management/access/device/deny`.

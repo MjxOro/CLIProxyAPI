@@ -240,8 +240,8 @@ func (h *Handler) DeviceLoginStart(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"device_code":               deviceCode,
 		"user_code":                 userCode,
-		"verification_uri":          "/hub/keys/",
-		"verification_uri_complete": "/hub/keys/?code=" + url.QueryEscape(userCode),
+		"verification_uri":          "/hub/subscriptions/",
+		"verification_uri_complete": "/hub/subscriptions/?code=" + url.QueryEscape(userCode),
 		"expires_in":                int(deviceLoginTTL / time.Second),
 		"interval":                  int(deviceLoginPollInterval / time.Second),
 	})
