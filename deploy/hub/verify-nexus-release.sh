@@ -30,6 +30,9 @@ gofmt_targets=(
 	internal/api/server_hub_plan_metadata_oracle_test.go
 	internal/api/server_hub_plan_savings_oracle_test.go
 	internal/api/handlers/management/hub_fireworks_keys.go
+	internal/api/handlers/management/hub_fireworks_status.go
+	internal/api/handlers/management/hub_fireworks_usage.go
+	internal/api/handlers/management/hub_fireworks_usage_oracle_test.go
 	internal/api/handlers/management/hub_fireworks_keys_test.go
 	internal/api/handlers/management/hub_fireworks_keys_default_oracle_test.go
 	internal/api/handlers/management/hub_fireworks_keys_nexus_contract_oracle_test.go
@@ -76,6 +79,7 @@ required_tracked=(
 	internal/api/handlers/management/hub_fireworks_keys_nexus_contract_oracle_test.go
 	internal/api/handlers/management/hub_fireworks_keys_nexus_oracle_test.go
 	internal/api/handlers/management/hub_fireworks_keys_region_oracle_test.go
+	internal/api/handlers/management/hub_fireworks_usage_oracle_test.go
 	internal/api/server_hub_plan_metadata_oracle_test.go
 	internal/api/server_hub_plan_savings_oracle_test.go
 	internal/config/fireworks_nexus_docs_oracle_test.go
@@ -85,6 +89,7 @@ required_tracked=(
 	sdk/cliproxy/fireworks_nexus_runtime_oracle_test.go
 	sdk/cliproxy/fireworks_nexus_security_oracle_test.go
 	sdk/cliproxy/nexus_contract_oracle_test.go
+	web/hub/lib/fireworks-usage.oracle.test.ts
 	web/hub/lib/fireworks-nexus.oracle.test.ts
 	web/hub/lib/fireworks-nexus-default.oracle.test.ts
 	web/hub/lib/nexus-contract.oracle.test.ts

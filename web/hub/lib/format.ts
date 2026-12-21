@@ -44,4 +44,16 @@ export function local(when: string | null | undefined): string {
   return at ? localFormat.format(at) : "never";
 }
 
+const utcDateFormat = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+});
+
+/** UTC calendar date, e.g. "Jan 20" for plan reset dates. */
+export function utcDate(when: string | null | undefined): string {
+  const at = valid(when);
+  return at ? utcDateFormat.format(at) : "never";
+}
+
 export const percent = (part: number, whole: number): string => (whole > 0 ? `${Math.round((100 * part) / whole)}%` : "–");

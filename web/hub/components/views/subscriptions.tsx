@@ -33,6 +33,7 @@ import {
   type PlanPriceMeta,
   type PlanValue,
 } from "@/lib/pricing";
+import { FireworksPlanUsage } from "../fireworks-usage";
 import { ProviderLinks } from "../provider-links";
 import { Button, Card, Empty, ErrorNote, Input, PageHeading, Panel, StatusDot } from "../ui";
 
@@ -376,6 +377,7 @@ function FireworksSubscriptionRow({ entry, now, onError }: { readonly entry: Fir
       ) : null}
       {entry.health_detail ? <p className="mt-1 pl-3.5 text-[12px] text-warn">{entry.health_detail}</p> : null}
       {entry.disabled ? <p className="mt-1 pl-3.5 text-[11px] text-muted">This key is disabled; its models are skipped.</p> : null}
+      <FireworksPlanUsage entry={entry} />
       <PlanFeeControl
         accountId={entry.id}
         priceUsd={entry.plan_price_usd}

@@ -107,6 +107,29 @@ export const VercelKeySchema = Schema.Struct({
 });
 export type VercelKey = Schema.Schema.Type<typeof VercelKeySchema>;
 
+export const FireworksUsageSchema = Schema.Struct({
+  period_start: opt(Schema.String),
+  period_end: opt(Schema.String),
+  monthly_used_percent: opt(Schema.Number),
+  session_used_percent: opt(Schema.Number),
+  overage_status: opt(Schema.String),
+  suspend_state: opt(Schema.String),
+  credit_standing: opt(Schema.String),
+});
+export type FireworksUsage = Schema.Schema.Type<typeof FireworksUsageSchema>;
+
+export const FireworksSavingsSchema = Schema.Struct({
+  start_date: opt(Schema.String),
+  end_date: opt(Schema.String),
+  actual_cost_usd: opt(Schema.Number),
+  baseline_cost_usd: opt(Schema.Number),
+  estimated_savings_usd: opt(Schema.Number),
+  estimated_savings_fraction: opt(Schema.Number),
+  cache_hit_rate_fraction: opt(Schema.Number),
+  baseline_model: opt(Schema.String),
+});
+export type FireworksSavings = Schema.Schema.Type<typeof FireworksSavingsSchema>;
+
 export const FireworksKeySchema = Schema.Struct({
   id: Schema.String,
   hint: Schema.String,
@@ -118,6 +141,8 @@ export const FireworksKeySchema = Schema.Struct({
   plan_name: opt(Schema.String),
   plan_status: opt(Schema.String),
   plan_price_usd: opt(Schema.Number),
+  usage: opt(FireworksUsageSchema),
+  savings: opt(FireworksSavingsSchema),
   disabled: opt(Schema.Boolean),
 });
 export type FireworksKey = Schema.Schema.Type<typeof FireworksKeySchema>;
