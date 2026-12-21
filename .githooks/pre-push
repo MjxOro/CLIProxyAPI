@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Runs the hub-ci checks on every commit being pushed, in a throwaway worktree of that exact commit,
+# so uncommitted work in this checkout neither hides nor causes a failure.
+# Enable once per clone: git config core.hooksPath .githooks
+set -euo pipefail
+
+zero=0000000000000000000000000000000000000000
+repo="$(git rev-parse --show-toplevel)"
+export PATH="$HOME/.local/bin:$HOME/.bun/bin:/usr/local/go/bin:$PATH"
+
+shas=()
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+	[[ $local_sha == "$zero" ]] && continue
+	[[ " ${shas[*]} " == *" $local_sha "* ]] || shas+=("$local_sha")
+done
+
+active_tree=""
+cleanup() {
+	if [[ -n $active_tree ]]; then
+		git -C "$repo" worktree remove --force "$active_tree" >/dev/null 2>&1 || rm -rf "$active_tree"
+	fi
+}
+trap cleanup EXIT
+
+for sha in "${shas[@]}"; do
+	active_tree="$(mktemp -d "${TMPDIR:-/tmp}/hub-prepush.XXXXXX")"
+	git -C "$repo" worktree add --quiet --detach "$active_tree" "$sha"
+	echo "pre-push: running hub-ci checks on ${sha:0:9}"
+	status=0
+	bash "$active_tree/.github/scripts/hub-ci.sh" all || status=$?
+	git -C "$repo" worktree remove --force "$active_tree"
+	active_tree=""
+	if ((status != 0)); then
+		echo "pre-push: hub-ci checks failed on ${sha:0:9}; push aborted" >&2
+		exit "$status"
+	fi
+done
