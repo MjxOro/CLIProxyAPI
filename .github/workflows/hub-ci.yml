@@ -23,18 +23,26 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
       - name: Test and build hub dashboard
-        working-directory: web/hub
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-          bun run typecheck
-          bun test
+        run: .github/scripts/hub-ci.sh web
       - name: Upload built hub dashboard for Go embed tests
         uses: actions/upload-artifact@v4
         with:
           name: hubweb-dist
           path: internal/api/hubweb/dist
           retention-days: 1
+
+  deploy-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify deploy scripts and safety oracles
+        run: .github/scripts/hub-ci.sh deploy-scripts
 
   go-checks:
     runs-on: ubuntu-latest
@@ -52,48 +60,5 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Format check
-        run: |
-          unformatted=$(gofmt -l cmd/agent-login deploy/hub internal/agentlogin internal/hubstats internal/runtime/executor/agy_session_executor*.go sdk/cliproxy/service_agy_host*.go internal/api/server_agy*.go internal/api/handlers/management/hub*.go sdk/cliproxy/service_fireworks*.go sdk/cliproxy/service_opengateway*.go sdk/cliproxy/auth/fireworks_alias_test.go sdk/cliproxy/usage/manager.go sdk/cliproxy/auth/conductor_home.go)
-          if [ -n "$unformatted" ]; then
-            echo "Unformatted files:"
-            echo "$unformatted"
-            exit 1
-          fi
-      - name: Vet hub packages
-        run: go vet ./cmd/agent-login/... ./deploy/hub/... ./internal/agentlogin/... ./internal/hubstats/... ./internal/api/... ./internal/config/... ./internal/redisqueue/... ./internal/runtime/executor/... ./sdk/cliproxy/...
-      - name: Test hub, API, config, redisqueue, executor, and SDK packages
-        run: |
-          go test -race -count=1 ./cmd/agent-login/... ./deploy/hub/... ./internal/agentlogin/... ./internal/hubstats/... ./internal/redisqueue/... ./sdk/cliproxy/usage/...
-          go test -count=1 ./internal/config/...
-          go test -count=1 ./internal/api/...
-          go test -count=1 ./internal/runtime/executor/...
-          go test -count=1 ./sdk/cliproxy/...
-      - name: Build server & agent-login binaries
-        run: |
-          go build -o test-server ./cmd/server
-          go build -o test-agent-login ./cmd/agent-login
-          rm -f test-server test-agent-login
-
-  deploy-scripts:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Syntax check deploy scripts
-        run: |
-          bash -n deploy/hub/deploy.sh
-          bash -n deploy/hub/auto-deploy.sh
-          bash -n deploy/hub/verify-web-build.sh
-          bash -n deploy/hub/verify-nexus-release.sh
-      - name: Verify deploy rebuilds web/hub and fails fast
-        run: bash deploy/hub/verify-web-build.sh
-      - name: Verify Fireworks Nexus release invariants
-        run: bash deploy/hub/verify-nexus-release.sh
-      - name: Run deploy safety and upstream oracle tests
-        run: go test -race -count=1 -v ./deploy/hub/...
+      - name: Run Go format, vet, tests, and builds
+        run: .github/scripts/hub-ci.sh go
