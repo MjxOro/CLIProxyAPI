@@ -7,6 +7,7 @@ import (
 )
 
 const (
+	claudeBuiltinOpus56ModelID         = "claude-opus-5-6"
 	codexBuiltinImage15ModelID         = "gpt-image-1.5"
 	codexBuiltinImageModelID           = "gpt-image-2"
 	codexBuiltinImage25FlareModelID    = "gpt-image-2.5-flare"
@@ -42,7 +43,33 @@ type staticModelsJSON struct {
 
 // GetClaudeModels returns the standard Claude model definitions.
 func GetClaudeModels() []*ModelInfo {
-	return cloneModelInfos(getModels().Claude)
+	return WithClaudeBuiltins(cloneModelInfos(getModels().Claude))
+}
+
+// WithClaudeBuiltins injects hard-coded Claude model definitions that should
+// not depend on remote models.json updates. Built-ins replace any matching IDs
+// already present in the provided slice.
+func WithClaudeBuiltins(models []*ModelInfo) []*ModelInfo {
+	return upsertModelInfos(models, claudeBuiltinOpus56ModelInfo())
+}
+
+func claudeBuiltinOpus56ModelInfo() *ModelInfo {
+	return &ModelInfo{
+		ID:                        claudeBuiltinOpus56ModelID,
+		Object:                    "model",
+		Created:                   1797811200, // 2026-12-21
+		OwnedBy:                   "anthropic",
+		Type:                      "claude",
+		DisplayName:               "Claude Opus 5.6",
+		Name:                      claudeBuiltinOpus56ModelID,
+		Description:               "Anthropic's frontier model for long-running agentic coding and knowledge work",
+		ContextLength:             1000000,
+		MaxCompletionTokens:       128000,
+		NativeCapabilities:        &NativeCapabilities{WebSearch: boolPointer(true)},
+		Thinking:                  &ThinkingSupport{ZeroAllowed: false, DynamicAllowed: true, Levels: []string{"low", "medium", "high", "xhigh", "max"}},
+		SupportedInputModalities:  []string{"text", "image"},
+		SupportedOutputModalities: []string{"text"},
+	}
 }
 
 // GetGeminiModels returns the standard Gemini model definitions.
@@ -646,8 +673,9 @@ func LookupStaticModelInfo(modelID string) *ModelInfo {
 	}
 
 	data := getModels()
+	claudeModels := GetClaudeModels()
 	allModels := [][]*ModelInfo{
-		data.Claude,
+		claudeModels,
 		data.Gemini,
 		GetGoogleAIUltraModels(),
 		data.Vertex,
@@ -670,7 +698,7 @@ func LookupStaticModelInfo(modelID string) *ModelInfo {
 	// Dated and bracketed Claude variants (claude-sonnet-5-5-20261001,
 	// claude-opus-5-5[1m]) share the capabilities of their catalog entry.
 	for _, familyID := range claudeFamilyModelIDs(modelID) {
-		for _, m := range data.Claude {
+		for _, m := range claudeModels {
 			if m != nil && m.ID == familyID {
 				return cloneModelInfo(m)
 			}

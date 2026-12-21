@@ -55,6 +55,11 @@ func TestApplyThinking_ClaudeSonnet55DisabledUsesBetweenTools(t *testing.T) {
 			body:  `{"model":"claude-sonnet-5-5-20261001",` + msgs + `,"thinking":{"type":"disabled"}}`,
 			model: "claude-sonnet-5-5-20261001",
 		},
+		{
+			name:  "between_tools stays between_tools",
+			body:  `{"model":"claude-sonnet-5-5",` + msgs + `,"thinking":{"type":"between_tools"}}`,
+			model: "claude-sonnet-5-5",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -86,6 +91,9 @@ func TestApplyThinking_ClaudeDisabledFallsBackOnAdaptiveOnlyModels(t *testing.T)
 		wantThinking string
 		wantEffort   string
 	}{
+		{model: "claude-opus-5-6", wantThinking: "adaptive", wantEffort: "low"},
+		{model: "claude-opus-5-6[1m]", wantThinking: "adaptive", wantEffort: "low"},
+		{model: "claude-opus-5-6-20261221", wantThinking: "adaptive", wantEffort: "low"},
 		{model: "claude-opus-5-5", wantThinking: "adaptive", wantEffort: "low"},
 		{model: "claude-opus-5-5[1m]", wantThinking: "adaptive", wantEffort: "low"},
 		{model: "claude-opus-5-5-20261001", wantThinking: "adaptive", wantEffort: "low"},
@@ -127,6 +135,30 @@ func TestApplyThinking_ClaudeDisabledFallsBackOnAdaptiveOnlyModels(t *testing.T)
 				t.Fatalf("disabled thinking retained display: %s", out)
 			}
 		})
+	}
+}
+
+// Opus 5.6 rejects thinking.type="between_tools" as well as "disabled".
+// Turning thinking off through either type must fall back to adaptive/low with
+// display="omitted".
+func TestApplyThinking_ClaudeOpus56BetweenToolsFallsBackToAdaptive(t *testing.T) {
+	const msgs = `"messages":[{"role":"user","content":"hi"}]`
+	body := `{"model":"claude-opus-5-6",` + msgs + `,"thinking":{"type":"between_tools","block_binding":{"prefix_mismatch_behavior":"drop_block"}},"output_config":{"effort":"high"}}`
+	out, err := thinking.ApplyThinking([]byte(body), "claude-opus-5-6", "claude", "claude", "claude")
+	if err != nil {
+		t.Fatalf("ApplyThinking: %v", err)
+	}
+	if got := gjson.GetBytes(out, "thinking.type").String(); got != "adaptive" {
+		t.Fatalf("thinking.type = %q, want adaptive; body=%s", got, out)
+	}
+	if got := gjson.GetBytes(out, "output_config.effort").String(); got != "low" {
+		t.Fatalf("output_config.effort = %q, want low; body=%s", got, out)
+	}
+	if got := gjson.GetBytes(out, "thinking.display").String(); got != "omitted" {
+		t.Fatalf("thinking.display = %q, want omitted; body=%s", got, out)
+	}
+	if gjson.GetBytes(out, "thinking.block_binding").Exists() {
+		t.Fatalf("thinking retained block_binding on off rewrite: %s", out)
 	}
 }
 

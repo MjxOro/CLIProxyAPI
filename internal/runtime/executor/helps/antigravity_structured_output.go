@@ -12,6 +12,8 @@ import (
 
 var claude55Model = regexp.MustCompile(`^claude-(opus|sonnet)-5-5(?:-(high|reasoning))?(?:-[0-9]{8})?(?:\[[^\[\]]+\])?$`)
 
+var claudeOpus56Model = regexp.MustCompile(`^claude-opus-5-6(?:-(high|reasoning))?(?:-[0-9]{8})?(?:\[[^\[\]]+\])?$`)
+
 // PrepareAntigravityClaudeStructuredOutput replaces native output schemas with
 // best-effort prompt instructions for Claude 5.5, which rejects forced tool use.
 // Call after sensitive-word obfuscation and before schema cleaning or payload rules.

@@ -86,6 +86,21 @@ func TestResolveModelInfoConfiguredThinkingKeepsCatalogDisableType(t *testing.T)
 	}
 }
 
+func TestResolveModelInfoClaudeOpus56CatalogCapabilities(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-opus-5-6[1m]", "claude-opus-5-6(high)"} {
+		info := ResolveModelInfo(model, "claude", nil)
+		if info == nil || info.Thinking == nil {
+			t.Fatalf("ResolveModelInfo(%q) = %+v, want thinking support", model, info)
+		}
+		if info.Thinking.ZeroAllowed || !info.Thinking.DynamicAllowed || info.Thinking.DisableType != "" {
+			t.Fatalf("%s thinking support = %+v", model, info.Thinking)
+		}
+		if got := info.Thinking.Levels; len(got) != 5 || got[0] != "low" || got[4] != "max" {
+			t.Fatalf("%s levels = %v", model, got)
+		}
+	}
+}
+
 func TestResolveModelInfoUnknownModelKeepsMissingCapability(t *testing.T) {
 	info := ResolveModelInfo("unknown-configured-model", "claude", nil)
 	if info == nil {
