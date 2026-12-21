@@ -297,6 +297,11 @@ func isClaudeOpus55Model(model string) bool {
 	return model == "claude-opus-5-5" || strings.HasPrefix(model, "claude-opus-5-5[")
 }
 
+func isClaudeOpus56Model(model string) bool {
+	model = claudeCanonicalModel(model)
+	return model == "claude-opus-5-6" || strings.HasPrefix(model, "claude-opus-5-6-") || strings.HasPrefix(model, "claude-opus-5-6[")
+}
+
 func isClaudeSonnet55Model(model string) bool {
 	model = claudeCanonicalModel(model)
 	return model == "claude-sonnet-5-5" || strings.HasPrefix(model, "claude-sonnet-5-5-") || strings.HasPrefix(model, "claude-sonnet-5-5[")
@@ -338,19 +343,20 @@ func isClaudeFable51OnlyModel(model string) bool {
 // prefix fails binding validation unless the request opts into dropping them.
 // See https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
 func isClaudePreservedThinkingModel(model string) bool {
-	return isClaudeOpus55Model(model) || isClaudeSonnet55Model(model) || isClaudeHaiku55Model(model) || isClaudeFable51OnlyModel(model)
+	return isClaudeOpus55Model(model) || isClaudeOpus56Model(model) || isClaudeSonnet55Model(model) || isClaudeHaiku55Model(model) || isClaudeFable51OnlyModel(model)
 }
 
 // claudeThinkingTypeAcceptsBlockBinding reports whether the body's thinking
-// mode may carry block_binding on this model. Haiku 5.5 and Sonnet 5.5 accept
-// it only with adaptive thinking (disabled/between_tools return 400); the
-// other preserved-thinking models also accept manual enabled thinking.
+// mode may carry block_binding on this model. Haiku 5.5, Sonnet 5.5, and
+// Opus 5.6 accept it only with adaptive thinking (disabled/between_tools
+// return 400); the other preserved-thinking models also accept manual enabled
+// thinking.
 func claudeThinkingTypeAcceptsBlockBinding(model, thinkingType string) bool {
 	switch strings.ToLower(strings.TrimSpace(thinkingType)) {
 	case "adaptive":
 		return true
 	case "enabled":
-		return !isClaudeHaiku55Model(model) && !isClaudeSonnet55Model(model)
+		return !isClaudeHaiku55Model(model) && !isClaudeSonnet55Model(model) && !isClaudeOpus56Model(model)
 	default:
 		return false
 	}
@@ -934,6 +940,14 @@ func disableThinkingIfToolChoiceForced(body []byte) []byte {
 //   - thinking active: temperature must be 1, top_p must be >= 0.95, top_k unset
 //   - otherwise: temperature and top_p cannot both be specified
 func normalizeClaudeSamplingForUpstream(body []byte, nativeOwned bool) []byte {
+	// Claude Opus 5.6 rejects temperature, top_p, and top_k even at their
+	// defaults, so they are stripped regardless of thinking mode or caller.
+	if isClaudeOpus56Model(gjson.GetBytes(body, "model").String()) {
+		body, _ = sjson.DeleteBytes(body, "temperature")
+		body, _ = sjson.DeleteBytes(body, "top_p")
+		body, _ = sjson.DeleteBytes(body, "top_k")
+		return body
+	}
 	thinkingActive := false
 	switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "thinking.type").String())) {
 	case "enabled", "adaptive", "auto":

@@ -235,6 +235,60 @@ func TestGetXAIModelsPreservesVideo15LiteAfterCatalogRefresh(t *testing.T) {
 	}
 }
 
+func TestGetClaudeModelsIncludesOpus56BuiltinAfterCatalogRefresh(t *testing.T) {
+	const opus56ID = claudeBuiltinOpus56ModelID
+	original := getModels()
+	t.Cleanup(func() {
+		modelsCatalogStore.mu.Lock()
+		modelsCatalogStore.data = original
+		modelsCatalogStore.mu.Unlock()
+	})
+
+	refreshed := *original
+	remoteModel := &ModelInfo{ID: "claude-refreshed-5-6", OwnedBy: "anthropic", Type: "claude", DisplayName: "Refreshed Claude"}
+	refreshed.Claude = []*ModelInfo{remoteModel}
+	payload, err := json.Marshal(&refreshed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publishCatalogBytes(payload); err != nil {
+		t.Fatalf("publish catalog without Opus 5.6: %v", err)
+	}
+
+	var found *ModelInfo
+	foundRemote := false
+	for _, model := range GetClaudeModels() {
+		if model.ID == opus56ID {
+			found = model
+		}
+		if model.ID == remoteModel.ID {
+			foundRemote = true
+		}
+	}
+	if found == nil {
+		t.Fatalf("catalog lost %s after refresh", opus56ID)
+	}
+	if found.OwnedBy != "anthropic" || found.Type != "claude" || found.DisplayName != "Claude Opus 5.6" {
+		t.Fatalf("Opus 5.6 metadata = %#v", found)
+	}
+	if found.ContextLength != 1000000 || found.MaxCompletionTokens != 128000 {
+		t.Fatalf("Opus 5.6 limits = %d/%d", found.ContextLength, found.MaxCompletionTokens)
+	}
+	if found.NativeCapabilities == nil || found.NativeCapabilities.WebSearch == nil || !*found.NativeCapabilities.WebSearch {
+		t.Fatalf("Opus 5.6 web search capability = %#v", found.NativeCapabilities)
+	}
+	if found.Thinking == nil || found.Thinking.ZeroAllowed || !found.Thinking.DynamicAllowed || found.Thinking.DisableType != "" ||
+		!reflect.DeepEqual(found.Thinking.Levels, []string{"low", "medium", "high", "xhigh", "max"}) {
+		t.Fatalf("Opus 5.6 thinking support = %#v", found.Thinking)
+	}
+	if !foundRemote {
+		t.Fatal("catalog lost refreshed Claude model")
+	}
+	if info := LookupStaticModelInfo(opus56ID); info == nil || info.ID != opus56ID {
+		t.Fatalf("LookupStaticModelInfo(%q) = %+v", opus56ID, info)
+	}
+}
+
 func TestWithXAIBuiltinsReplacesVideo15LiteWithoutMutatingCatalog(t *testing.T) {
 	const liteID = "grok-imagine-video-1.5-lite"
 	stale := &ModelInfo{ID: liteID, DisplayName: "Stale Lite", SupportedInputModalities: []string{"text"}}

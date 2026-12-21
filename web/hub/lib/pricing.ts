@@ -246,6 +246,7 @@ export const STATIC_RATES: Readonly<Record<ProviderKind, Readonly<Record<string,
   claude: {
     // Anthropic API list prices (per 1M tokens), used for API-equivalent estimates of
     // subscription usage. Cache write defaults to 1.25x input except where published.
+    "claude-opus-5-6": rate(4, 20, 0.2, 5),
     "claude-opus-5-5": rate(4, 20, 0.2, 5),
     "claude-sonnet-5-5": rate(2, 10, 0.2, 2.5),
     "claude-haiku-5-5": rate(0.1, 0.5, 0.01, 0.125),

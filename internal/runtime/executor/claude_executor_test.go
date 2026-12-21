@@ -7795,6 +7795,66 @@ func TestNormalizeClaudeSamplingForUpstream_NoThinkingRemovesTemperatureAndTopP(
 	}
 }
 
+func TestNormalizeClaudeSamplingForUpstream_Opus56StripsAllSampling(t *testing.T) {
+	tests := []struct {
+		name        string
+		payload     string
+		nativeOwned bool
+	}{
+		{
+			name:    "non-native thinking off",
+			payload: `{"model":"claude-opus-5-6","temperature":0.5,"top_p":0.9,"top_k":40,"messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name:        "native thinking off keeps nothing",
+			nativeOwned: true,
+			payload:     `{"model":"claude-opus-5-6","temperature":1,"top_p":0.99,"top_k":40,"messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name:        "native adaptive",
+			nativeOwned: true,
+			payload:     `{"model":"claude-opus-5-6","temperature":1,"top_p":0.99,"top_k":40,"thinking":{"type":"adaptive"}}`,
+		},
+		{
+			name:        "native dated variant",
+			nativeOwned: true,
+			payload:     `{"model":"claude-opus-5-6-20261221","temperature":1,"top_p":0.99,"top_k":40}`,
+		},
+		{
+			name:        "native bracket variant",
+			nativeOwned: true,
+			payload:     `{"model":"claude-opus-5-6[1m]","temperature":1,"top_p":0.99,"top_k":40}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out := normalizeClaudeSamplingForUpstream([]byte(tc.payload), tc.nativeOwned)
+			for _, field := range []string{"temperature", "top_p", "top_k"} {
+				if got := gjson.GetBytes(out, field); got.Exists() {
+					t.Fatalf("%s = %q, want stripped for Opus 5.6; body=%s", field, got.Raw, out)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeThinkingTypeAcceptsBlockBinding_Opus56(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-opus-5-6[1m]", "claude-opus-5-6-20261221"} {
+		if !claudeThinkingTypeAcceptsBlockBinding(model, "adaptive") {
+			t.Errorf("%s adaptive = false, want true", model)
+		}
+		if claudeThinkingTypeAcceptsBlockBinding(model, "enabled") {
+			t.Errorf("%s enabled = true, want false", model)
+		}
+		if claudeThinkingTypeAcceptsBlockBinding(model, "disabled") {
+			t.Errorf("%s disabled = true, want false", model)
+		}
+	}
+	if !claudeThinkingTypeAcceptsBlockBinding("claude-opus-5-5", "enabled") {
+		t.Error("claude-opus-5-5 enabled = false, want true")
+	}
+}
+
 func TestNormalizeClaudeSamplingForUpstream_AfterForcedToolChoiceRemovesTemperature(t *testing.T) {
 	payload := []byte(`{"temperature":0,"thinking":{"type":"adaptive"},"output_config":{"effort":"max"},"tool_choice":{"type":"any"}}`)
 	out := disableThinkingIfToolChoiceForced(payload)
@@ -10501,7 +10561,7 @@ func runClaudeExecutorCapture(t *testing.T, cfg *config.Config, cloakMode string
 }
 
 func TestClaudeExecutor_PreservedThinkingReplayInjectsDropBlock(t *testing.T) {
-	for _, model := range []string{"claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"} {
+	for _, model := range []string{"claude-haiku-5-5", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-fable-5-1"} {
 		t.Run(model, func(t *testing.T) {
 			seenBody, seenHeaders := runClaudeExecutorCapture(t, nil, "", false, model, preservedThinkingReplayPayload(model))
 			if got := gjson.GetBytes(seenBody, "thinking.block_binding.prefix_mismatch_behavior").String(); got != "drop_block" {
@@ -10558,7 +10618,7 @@ func TestClaudeExecutor_PreservedThinkingRequiresSignedBlock(t *testing.T) {
 }
 
 func TestClaudeExecutor_PreservedThinkingOmittedThinkingSynthesizesAdaptiveBinding(t *testing.T) {
-	for _, model := range []string{"claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"} {
+	for _, model := range []string{"claude-haiku-5-5", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5", "claude-fable-5-1"} {
 		for _, tc := range []struct {
 			name  string
 			block string

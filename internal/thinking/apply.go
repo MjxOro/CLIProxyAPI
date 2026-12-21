@@ -776,7 +776,7 @@ func reasoningEffortFromConfig(config ThinkingConfig) string {
 // otherwise returns ModeAuto to indicate the user wants thinking enabled with default budget.
 func extractClaudeConfig(body []byte) ThinkingConfig {
 	thinkingType := gjson.GetBytes(body, "thinking.type").String()
-	if thinkingType == "disabled" {
+	if thinkingType == "disabled" || thinkingType == "between_tools" {
 		return ThinkingConfig{Mode: ModeNone, Budget: 0}
 	}
 	if !gjson.GetBytes(body, "thinking").Exists() || thinkingType == "adaptive" || thinkingType == "auto" {

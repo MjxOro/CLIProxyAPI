@@ -85,6 +85,8 @@ test("oracle: claude static rates resolve canonical models, dot variants, prefix
 
   const opus = findModelRate(claude, "claude-opus-5-5");
   assert.deepEqual(opus, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 });
+  const opus56 = findModelRate(claude, "claude-opus-5-6");
+  assert.deepEqual(opus56, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 });
 
   const sonnet = findModelRate(claude, "claude-sonnet-5-5");
   assert.deepEqual(sonnet, { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 });
@@ -115,6 +117,22 @@ test("oracle: claude static rates resolve canonical models, dot variants, prefix
     "claude-opus-5-5-2026-05-14",
   ];
   for (const model of variants) {
+    const rate = findModelRate(claude, model);
+    assert.ok(rate, `expected claude rate for ${model}`);
+    assert.equal(rate.input, 4, `input rate for ${model}`);
+    assert.equal(rate.output, 20, `output rate for ${model}`);
+  }
+
+  const opus56Variants = [
+    "claude-opus-5.6",
+    "anthropic/claude-opus-5-6",
+    "claude-opus-5-6-high",
+    "claude-opus-5-6-xhigh",
+    "claude-opus-5-6(high)",
+    "claude-opus-5-6-20261221",
+    "claude-opus-5-6-2026-12-21",
+  ];
+  for (const model of opus56Variants) {
     const rate = findModelRate(claude, model);
     assert.ok(rate, `expected claude rate for ${model}`);
     assert.equal(rate.input, 4, `input rate for ${model}`);
