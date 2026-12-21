@@ -45,7 +45,7 @@ func newDeployHarness(t *testing.T, opts map[string]string) *deployHarness {
 	if err := os.WriteFile(filepath.Join(hubDir, "allowed-emails.txt"), []byte("user@example.com\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, unit := range []string{"cliproxy-agent-update@.service", "cliproxy-agent-update@.timer"} {
+	for _, unit := range []string{"cliproxy-agent-login.service", "cliproxy-agent-update@.service", "cliproxy-agent-update@.timer"} {
 		if err := os.WriteFile(filepath.Join(hubDir, unit), []byte("[Unit]\nDescription=stub\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -169,8 +169,19 @@ exit 0
 		t.Fatal(err)
 	}
 
-	// Stub systemctl and hide go so deploy.sh stays self-contained in tests.
+	// Stub systemctl and go so deploy.sh stays self-contained regardless of runner PATH.
 	if err := os.WriteFile(filepath.Join(binDir, "systemctl"), []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goStub := `#!/usr/bin/env bash
+if [[ $1 == build && $2 == -o && -n ${3:-} ]]; then
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$3"
+  chmod +x "$3"
+  exit 0
+fi
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(binDir, "go"), []byte(goStub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
