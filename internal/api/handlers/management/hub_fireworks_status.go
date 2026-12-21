@@ -29,6 +29,8 @@ type hubFireworksPlanResult struct {
 	HealthDetail string
 	PlanName     string
 	PlanStatus   string
+	Usage        *hubFireworksUsage
+	Savings      *hubFireworksSavings
 	transient    bool
 }
 
@@ -142,6 +144,8 @@ func applyHubFireworksPlanResult(key *hubFireworksKey, result hubFireworksPlanRe
 	key.HealthDetail = result.HealthDetail
 	key.PlanName = result.PlanName
 	key.PlanStatus = result.PlanStatus
+	key.Usage = result.Usage
+	key.Savings = result.Savings
 }
 
 // hubFireworksStatusOrigin picks the API origin for the status probe. Local
@@ -208,6 +212,7 @@ func fetchHubFireworksPlan(ctx context.Context, baseURL, apiKey string) (result 
 		return result
 	}
 
+	developerEmail := strings.TrimSpace(verifyResp.Header.Get("x-fireworks-developer-email"))
 	accountID := strings.TrimSpace(verifyResp.Header.Get("x-fireworks-account-id"))
 	accountID = strings.TrimPrefix(accountID, "accounts/")
 	accountID = strings.TrimSpace(accountID)
@@ -257,8 +262,10 @@ func fetchHubFireworksPlan(ctx context.Context, baseURL, apiKey string) (result 
 
 	var payload struct {
 		NexusPlans []struct {
-			Tier  string `json:"tier"`
-			State string `json:"state"`
+			Tier                   string `json:"tier"`
+			State                  string `json:"state"`
+			CurrentPeriodStartTime string `json:"currentPeriodStartTime"`
+			CurrentPeriodEndTime   string `json:"currentPeriodEndTime"`
 		} `json:"nexusPlans"`
 	}
 	if errUnmarshal := json.Unmarshal(body, &payload); errUnmarshal != nil {
@@ -276,11 +283,15 @@ func fetchHubFireworksPlan(ctx context.Context, baseURL, apiKey string) (result 
 	if selected < 0 && len(payload.NexusPlans) > 0 {
 		selected = 0
 	}
+	var planStart, planEnd time.Time
 	if selected >= 0 {
 		plan := payload.NexusPlans[selected]
 		result.PlanName = hubFireworksTierLabel(plan.Tier)
 		result.PlanStatus = strings.ToLower(strings.TrimSpace(plan.State))
+		planStart, _ = parseHubFireworksTime(plan.CurrentPeriodStartTime)
+		planEnd, _ = parseHubFireworksTime(plan.CurrentPeriodEndTime)
 	}
+	enrichHubFireworksUsage(fetchCtx, client, origin, accountID, developerEmail, apiKey, planStart, planEnd, &result)
 	result.Health = hubHealthOK
 	return result
 }

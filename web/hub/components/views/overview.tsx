@@ -8,6 +8,7 @@ import { useHubData } from "@/lib/hub-context";
 import { href } from "@/lib/route";
 import { accountTitle, healthOf, needsSignIn, PROVIDER_LOGIN } from "@/lib/domain";
 import { compact, percent, relative } from "@/lib/format";
+import { FireworksPlanUsage } from "../fireworks-usage";
 import { ProviderLinks } from "../provider-links";
 import {
   billingMonthsElapsed,
@@ -131,6 +132,7 @@ function FireworksSubscription({ account, now, months }: { readonly account: Fir
       </div>
       {account.base_url ? <p className="mt-1 break-all pl-3.5 text-[12px] text-muted">{account.base_url}</p> : null}
       {account.health_detail ? <p className="mt-1 pl-3.5 text-[12px] text-warn">{account.health_detail}</p> : null}
+      <FireworksPlanUsage entry={account} />
       {hasUsage && estimate.status !== "unavailable" ? <PlanValueLine estimate={estimate} planValue={planValue} /> : null}
     </li>
   );

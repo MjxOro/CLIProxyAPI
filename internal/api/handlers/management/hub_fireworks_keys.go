@@ -65,17 +65,19 @@ func normalizeHubFireworksBaseURL(raw string) (string, bool) {
 
 // hubFireworksKey is how the dashboard sees a Fireworks Nexus API key: never the key itself.
 type hubFireworksKey struct {
-	ID           string              `json:"id"`
-	Hint         string              `json:"hint"`
-	BaseURL      string              `json:"base_url,omitempty"`
-	AuthID       string              `json:"auth_id,omitempty"`
-	TokenUsage   hubstats.TokenUsage `json:"token_usage"`
-	Health       string              `json:"health,omitempty"`
-	HealthDetail string              `json:"health_detail,omitempty"`
-	PlanName     string              `json:"plan_name,omitempty"`
-	PlanStatus   string              `json:"plan_status,omitempty"`
-	PlanPriceUSD *float64            `json:"plan_price_usd,omitempty"`
-	Disabled     bool                `json:"disabled,omitempty"`
+	ID           string               `json:"id"`
+	Hint         string               `json:"hint"`
+	BaseURL      string               `json:"base_url,omitempty"`
+	AuthID       string               `json:"auth_id,omitempty"`
+	TokenUsage   hubstats.TokenUsage  `json:"token_usage"`
+	Health       string               `json:"health,omitempty"`
+	HealthDetail string               `json:"health_detail,omitempty"`
+	PlanName     string               `json:"plan_name,omitempty"`
+	PlanStatus   string               `json:"plan_status,omitempty"`
+	PlanPriceUSD *float64             `json:"plan_price_usd,omitempty"`
+	Usage        *hubFireworksUsage   `json:"usage,omitempty"`
+	Savings      *hubFireworksSavings `json:"savings,omitempty"`
+	Disabled     bool                 `json:"disabled,omitempty"`
 	apiKey       string
 	compatName   string
 	legacyPrefix string
