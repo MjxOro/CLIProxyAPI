@@ -73,11 +73,18 @@ deploy/hub/auto-deploy.sh --force  # deploy origin/<HUB_DEPLOY_BRANCH> from a cl
 Continuous deployment runs automatically in two compatible ways (serialized via `flock`):
 - **Host timer (`cliproxy-hub-autodeploy.timer`):** installed and enabled by `deploy.sh`; polls
   `origin/<HUB_DEPLOY_BRANCH>` every 2 minutes and builds from a clean detached worktree without
-  touching your local checkout.
+  touching your local checkout. It deploys a commit only after its `hub-ci.yml` run has passed
+  (checked with `gh`); while CI is running or after it fails, the live slot stays as it is.
 - **GitHub Actions (`.github/workflows/hub-ci.yml` + `.github/workflows/hub-deploy.yml`):**
-  `hub-ci.yml` validates Go formatting, `go vet`, tests, builds, deploy scripts, and `web/hub` on every
-  PR and push; `hub-deploy.yml` triggers instant deploys on push to `main` or `feat/subscription-hub`
-  when a `[self-hosted, cliproxy-hub]` runner is attached.
+  `hub-ci.yml` validates Go formatting, `go vet`, Go/deploy/web tests, builds, and deploy scripts
+  on every PR and push; `hub-deploy.yml` is a manual `workflow_dispatch` deploy (still gated on
+  `hub-ci.yml` unless `force: true` is set) that runs when a `[self-hosted, cliproxy-hub]` runner
+  is attached.
+
+Never `docker restart` or `docker compose up` a backend slot by hand to apply a change: run
+`deploy/hub/deploy.sh` (code) or `sudo systemctl reload cliproxy-hub` (`.env`). nginx re-resolves the
+slot name every 5 seconds, so a restarted slot recovers on its own, but a restart still drops every
+request in flight.
 
 Changing only `.env` or `allowed-emails.txt`: `sudo systemctl reload cliproxy-hub`
 (oauth2-proxy also reloads the allowlist on its own).

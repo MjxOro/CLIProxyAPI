@@ -31,12 +31,16 @@ done
 
 mkdir -p "$runtime_dir"
 
+# `resolve` makes nginx re-query Docker's DNS (127.0.0.11), so a slot container that restarts or is
+# recreated with a new IP keeps receiving traffic instead of nginx dialing its old address forever.
 write_upstream() {
 	local slot=$1
 	local tmp="$runtime_dir/upstream.conf.tmp"
 	cat >"$tmp" <<EOF
 upstream cliproxy_backend {
-    server cliproxy-${slot}:8317;
+    zone cliproxy_backend 64k;
+    resolver 127.0.0.11 valid=5s ipv6=off;
+    server cliproxy-${slot}:8317 resolve;
     keepalive 32;
 }
 EOF
@@ -73,13 +77,20 @@ wait_slot_ready() {
 		state="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container" 2>/dev/null || true)"
 		case $state in
 			"running healthy")
-				if [[ -z $want_commit ]]; then
-					return 0
+				local health_ok=1
+				if [[ -n $want_commit ]]; then
+					local body
+					body="$(docker exec "$container" bash -c "exec 3<>/dev/tcp/127.0.0.1/8317 && printf 'GET /healthz HTTP/1.0\r\n\r\n' >&3 && cat <&3" 2>/dev/null || true)"
+					if ! grep -q "\"commit\":\"$want_commit\"" <<<"$body"; then
+						health_ok=0
+					fi
 				fi
-				local body
-				body="$(docker exec "$container" bash -c "exec 3<>/dev/tcp/127.0.0.1/8317 && printf 'GET /healthz HTTP/1.0\r\n\r\n' >&3 && cat <&3" 2>/dev/null || true)"
-				if grep -q "\"commit\":\"$want_commit\"" <<<"$body"; then
-					return 0
+				if ((health_ok == 1)); then
+					local hub_head
+					hub_head="$(docker exec "$container" bash -c "exec 3<>/dev/tcp/127.0.0.1/8317 && printf 'GET /hub/ HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && head -n 1 <&3" 2>/dev/null || true)"
+					if grep -q ' 200 ' <<<"$hub_head"; then
+						return 0
+					fi
 				fi
 				;;
 			"running unhealthy" | exited* | dead*)
@@ -89,7 +100,7 @@ wait_slot_ready() {
 		esac
 		sleep 1
 	done
-	log "$container did not become healthy with commit ${want_commit:-any} within ${health_timeout}s"
+	log "$container did not become healthy and serve /hub/ with commit ${want_commit:-any} within ${health_timeout}s"
 	return 1
 }
 
@@ -97,14 +108,17 @@ wait_edge_commit() {
 	local want_commit=$1
 	local deadline=$((SECONDS + 20))
 	while ((SECONDS < deadline)); do
-		local body
+		local body hub_code
 		body="$(curl -fsS --max-time 2 http://127.0.0.1:8317/healthz 2>/dev/null || true)"
 		if grep -q "\"commit\":\"$want_commit\"" <<<"$body"; then
-			return 0
+			hub_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 http://127.0.0.1:8317/hub/ 2>/dev/null || true)"
+			if [[ $hub_code == "200" ]]; then
+				return 0
+			fi
 		fi
 		sleep 0.5
 	done
-	log "edge http://127.0.0.1:8317/healthz never answered with commit $want_commit"
+	log "edge http://127.0.0.1:8317 never answered healthy + /hub/ 200 with commit $want_commit"
 	return 1
 }
 
@@ -151,7 +165,6 @@ fi
 
 log "building cliproxy-hub:$HUB_COMMIT from $src (version=$HUB_VERSION)"
 docker compose --profile "$next_slot" build "cliproxy-$next_slot"
-docker tag "cliproxy-hub:$HUB_COMMIT" "cliproxy-hub:current"
 
 log "starting standby slot $next_container beside active traffic"
 docker compose --profile "$next_slot" up -d --no-deps --no-build --force-recreate "cliproxy-$next_slot"
@@ -163,28 +176,46 @@ if ! wait_slot_ready "$next_container" "$HUB_COMMIT"; then
 	exit 1
 fi
 
+rollback_cutover() {
+	local reason=$1
+	log "$reason; reverting upstream to $old_slot and keeping $old_container active"
+	if ((legacy_single == 0)); then
+		write_upstream "$old_slot"
+		if docker ps --format '{{.Names}}' | grep -qx 'cliproxy-hub'; then
+			docker exec cliproxy-hub nginx -s reload >/dev/null 2>&1 || true
+		fi
+	fi
+	docker rm -f "$next_container" >/dev/null 2>&1 || true
+	exit 1
+}
+
 write_upstream "$next_slot"
 
 if ((legacy_single == 1)); then
 	log "migrating legacy single cliproxy-hub container to blue/green nginx edge"
 	docker rm -f cliproxy-hub >/dev/null 2>&1 || true
-	docker compose up -d --wait --no-build proxy
+	docker compose up -d --wait --no-build proxy || rollback_cutover "proxy start failed"
 elif ! docker ps --format '{{.Names}}' | grep -qx 'cliproxy-hub'; then
-	docker compose up -d --wait --no-build proxy
+	docker compose up -d --wait --no-build proxy || rollback_cutover "proxy start failed"
 else
-	docker exec cliproxy-hub nginx -t >/dev/null
-	docker exec cliproxy-hub nginx -s reload
+	if ! docker exec cliproxy-hub nginx -t >/dev/null; then
+		rollback_cutover "nginx config validation failed"
+	fi
+	if ! docker exec cliproxy-hub nginx -s reload; then
+		rollback_cutover "nginx reload failed"
+	fi
 fi
 
 if ! wait_edge_commit "$HUB_COMMIT"; then
-	log "edge verification failed; reverting upstream to $old_slot"
-	if ((legacy_single == 0)); then
-		write_upstream "$old_slot"
-		docker exec cliproxy-hub nginx -s reload >/dev/null 2>&1 || true
-	fi
-	docker rm -f "$next_container" >/dev/null 2>&1 || true
-	exit 1
+	rollback_cutover "edge verification failed"
 fi
+
+# Only promote :current after the standby slot is verified live at the edge, so a failed deploy
+# never poisons cliproxy-hub:current used by systemd boot/reload.
+if docker image inspect "cliproxy-hub:current" >/dev/null 2>&1; then
+	docker tag "cliproxy-hub:current" "cliproxy-hub:previous" >/dev/null 2>&1 || true
+fi
+docker tag "cliproxy-hub:$HUB_COMMIT" "cliproxy-hub:current"
 
 printf '%s\n' "$next_slot" >"$runtime_dir/active-slot"
 log "traffic switched to $next_container (commit $HUB_COMMIT)"

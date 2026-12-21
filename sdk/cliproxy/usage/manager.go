@@ -466,6 +466,14 @@ func SetCapturedAPIKey(ctx context.Context, apiKey string) {
 	}
 }
 
+type anyKeyGetterAdapter struct {
+	getter interface{ Get(any) (any, bool) }
+}
+
+func (a anyKeyGetterAdapter) Get(key string) (any, bool) {
+	return a.getter.Get(key)
+}
+
 func contextValueGetter(ctx context.Context) interface{ Get(string) (any, bool) } {
 	if ctx == nil {
 		return nil
@@ -478,11 +486,13 @@ func contextValueGetter(ctx context.Context) interface{ Get(string) (any, bool) 
 	if rv.Kind() == reflect.Ptr && rv.IsNil() {
 		return nil
 	}
-	getter, ok := raw.(interface{ Get(string) (any, bool) })
-	if !ok {
-		return nil
+	if getter, ok := raw.(interface{ Get(string) (any, bool) }); ok {
+		return getter
 	}
-	return getter
+	if getter, ok := raw.(interface{ Get(any) (any, bool) }); ok {
+		return anyKeyGetterAdapter{getter: getter}
+	}
+	return nil
 }
 
 func apiKeyFromGinContext(ctx context.Context) string {

@@ -112,6 +112,32 @@ func TestAccessProviderAndIsNativeKeyFromContext(t *testing.T) {
 	}
 }
 
+type anyKeyMapContext struct {
+	values map[any]any
+}
+
+func (c *anyKeyMapContext) Get(key any) (any, bool) {
+	v, ok := c.values[key]
+	return v, ok
+}
+
+func TestGinAnyKeyContextExtraction(t *testing.T) {
+	// Gin v1.11+ changed (*gin.Context).Get(key string) to Get(key any).
+	ginLike := &anyKeyMapContext{
+		values: map[any]any{
+			"userApiKey":     "sk-gin-v111-key",
+			"accessProvider": "config-inline",
+		},
+	}
+	ctx := context.WithValue(context.Background(), "gin", ginLike)
+	if got := APIKeyFromContext(ctx); got != "sk-gin-v111-key" {
+		t.Fatalf("APIKeyFromContext(gin-v1.11) = %q, want %q", got, "sk-gin-v111-key")
+	}
+	if got := AccessProviderFromContext(ctx); got != "config-inline" {
+		t.Fatalf("AccessProviderFromContext(gin-v1.11) = %q, want %q", got, "config-inline")
+	}
+}
+
 func TestIsNativeAccessProvider(t *testing.T) {
 	tests := []struct {
 		provider string

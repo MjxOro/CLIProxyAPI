@@ -427,11 +427,17 @@ func setHomeUserAPIKeyOnGinContext(ctx context.Context, apiKey string) {
 		return
 	}
 	coreusage.SetCapturedAPIKey(ctx, apiKey)
-	ginCtx, ok := ctx.Value("gin").(interface{ Set(string, any) })
-	if !ok || ginCtx == nil {
+	rawGin := ctx.Value("gin")
+	if rawGin == nil {
 		return
 	}
-	ginCtx.Set("userApiKey", apiKey)
+	if ginCtx, ok := rawGin.(interface{ Set(string, any) }); ok && ginCtx != nil {
+		ginCtx.Set("userApiKey", apiKey)
+		return
+	}
+	if ginCtx, ok := rawGin.(interface{ Set(any, any) }); ok && ginCtx != nil {
+		ginCtx.Set("userApiKey", apiKey)
+	}
 }
 
 func homeDispatchHeaders(ctx context.Context, headers http.Header) http.Header {
@@ -462,11 +468,20 @@ func homeQueryCredentialFromContext(ctx context.Context) (string, bool) {
 			return apiKey, true
 		}
 	}
-	ginCtx, ok := ctx.Value("gin").(interface{ Get(string) (any, bool) })
-	if !ok || ginCtx == nil {
-		return "", false
+	getFromGin := func(key string) (any, bool) {
+		rawGin := ctx.Value("gin")
+		if rawGin == nil {
+			return nil, false
+		}
+		if ginCtx, ok := rawGin.(interface{ Get(string) (any, bool) }); ok && ginCtx != nil {
+			return ginCtx.Get(key)
+		}
+		if ginCtx, ok := rawGin.(interface{ Get(any) (any, bool) }); ok && ginCtx != nil {
+			return ginCtx.Get(key)
+		}
+		return nil, false
 	}
-	rawMetadata, ok := ginCtx.Get("accessMetadata")
+	rawMetadata, ok := getFromGin("accessMetadata")
 	if !ok {
 		return "", false
 	}
@@ -474,7 +489,7 @@ func homeQueryCredentialFromContext(ctx context.Context) (string, bool) {
 	if source != "query-key" && source != "query-auth-token" {
 		return "", false
 	}
-	rawAPIKey, ok := ginCtx.Get("userApiKey")
+	rawAPIKey, ok := getFromGin("userApiKey")
 	if !ok {
 		return "", false
 	}

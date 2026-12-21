@@ -17,6 +17,7 @@ worktree="$state_dir/worktree"
 lock_file="$state_dir/deploy.lock"
 last_ok_file="$state_dir/last-deployed-sha"
 last_fail_file="$state_dir/last-failed-sha"
+ci_note_file="$state_dir/ci-gate-note"
 fail_stamp_file="$state_dir/last-failed-at"
 # A failed deploy is retried after this cooldown instead of being skipped forever:
 # transient failures (network, busy host, flaky build) must not strand a commit.
@@ -73,6 +74,39 @@ last_fail=""
 
 if ((force == 0)) && [[ $remote_sha == "$last_ok" ]]; then
 	exit 0
+fi
+
+# Every non-forced deploy (host timer and workflow_dispatch) ships only commits whose hub-ci run
+# passed; only explicit --force skips the gate. Each gate message is logged once, not on every poll.
+ci_note() {
+	[[ -f $ci_note_file && "$(<"$ci_note_file")" == "$1" ]] && return
+	printf '%s\n' "$1" >"$ci_note_file"
+	log "$1"
+}
+if ((force == 0)); then
+	gh_repo="${HUB_GH_REPO:-$(git -C "$repo" remote get-url origin | sed -E 's#^(https://github\.com/|git@github\.com:)##; s#\.git$##')}"
+	if ! ci="$(gh run list --repo "$gh_repo" --workflow hub-ci.yml --commit "$remote_sha" --limit 1 --json status,conclusion --jq '.[0] | "\(.status // "") \(.conclusion // "")"') "; then
+		log "could not read hub-ci status for $remote_sha; not deploying"
+		exit 1
+	fi
+	ci="$(printf '%s' "$ci" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
+	case $ci in
+		"completed success") ;;
+		completed*)
+			ci_note "hub-ci concluded '${ci#completed }' for origin/$branch ($remote_sha); not deploying"
+			if ((from_ci == 1)); then
+				exit 1
+			fi
+			exit 0
+			;;
+		*)
+			ci_note "waiting for hub-ci to pass on origin/$branch ($remote_sha)"
+			if ((from_ci == 1)); then
+				exit 1
+			fi
+			exit 0
+			;;
+	esac
 fi
 if ((force == 0 && from_ci == 0)) && [[ $remote_sha == "$last_fail" ]]; then
 	now="$(date +%s)"

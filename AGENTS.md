@@ -61,3 +61,8 @@ go build -o test-output ./cmd/server && rm test-output # Verify compile (REQUIRE
 - Avoid wall-clock `time.Sleep` in TTL, expiration, ordering, or cache-eviction unit tests due to platform timer granularity (e.g. Windows default timer resolution of ~15.6ms) and CI jitter under load; prefer controllable clocks (`nowFunc` / mock clock), explicit timestamp manipulation, or deterministic synchronization primitives.
 - Note: if modifying features that involve CLIProxyAPIHome, check if corresponding updates are needed in the CLIProxyAPIHome repository.
 - Endpoints under the `/v0/management` base URL are deprecated and no longer maintained. For any feature changes, do not modify endpoints under `/v0/management` unless necessary to fix compilation errors.
+
+## Production hub (this host)
+- The live subscription hub runs from `deploy/hub/` and serves every agent, including you. Never `docker restart`, `docker stop` or hand-run `docker compose up` on `cliproxy-hub*` containers: ship code by merging to `main` (the host auto-deploys it once hub-ci passes) and `.env` changes with `sudo systemctl reload cliproxy-hub` (see `deploy/hub/README.md`).
+- `main` is protected: the hub-ci checks (`go-checks`, `deploy-scripts`, `hub-web`) must pass, and direct pushes are rejected. Push a branch and let it merge itself once CI is green: `git push -u origin HEAD:<branch> && gh pr create --base main --head <branch> --fill && gh pr merge <branch> --auto --rebase --delete-branch`.
+- `git config core.hooksPath .githooks` (once per clone) turns on the pre-push hook, which runs `.github/scripts/hub-ci.sh all` on each pushed commit. Run that script yourself before pushing; never bypass the hook with `--no-verify`. Add new hub checks to that script, not to the workflow.
