@@ -65,10 +65,15 @@ func ConvertInteractionsResponseToClaudeNonStream(_ context.Context, modelName s
 	steps.ForEach(func(_, step gjson.Result) bool {
 		switch step.Get("type").String() {
 		case "thought":
-			for _, text := range interactionsContentTexts(step.Get("content")) {
+			texts := interactionsContentTexts(step.Get("content"))
+			signature := interactionsSignature(step)
+			if len(texts) == 0 && signature != "" {
+				texts = []string{""}
+			}
+			for i, text := range texts {
 				block := []byte(`{"type":"thinking","thinking":""}`)
 				block, _ = sjson.SetBytes(block, "thinking", text)
-				if signature := interactionsSignature(step); signature != "" {
+				if signature != "" && i == len(texts)-1 {
 					block, _ = sjson.SetBytes(block, "signature", signature)
 				}
 				contentBlocks = append(contentBlocks, block)
@@ -136,7 +141,7 @@ func convertInteractionsEventToClaude(modelName string, rawJSON []byte, st *inte
 		return appendClaudeContentBlockStop(nil, st)
 	case "interaction.completed", "finish":
 		return appendClaudeMessageDelta(nil, root, st)
-	case "response.failed", "interaction.failed":
+	case "error", "response.failed", "interaction.failed":
 		return appendClaudeError(nil, root, st)
 	case "done":
 		return appendClaudeMessageStop(nil, st)
@@ -325,7 +330,12 @@ func appendClaudeError(out [][]byte, root gjson.Result, st *interactionsToClaude
 	errType := errNode.Get("type").String()
 	if errType == "" {
 		errType = "api_error"
+		if errNode.Get("code").String() == "invalid_request" {
+			errType = "invalid_request_error"
+		}
 	}
+	// An error ends the stream: a later done event must not report success.
+	st.Completed, st.Stopped, st.Done = true, true, true
 	payload := []byte(`{"type":"error","error":{"type":"","message":""}}`)
 	payload, _ = sjson.SetBytes(payload, "error.type", errType)
 	payload, _ = sjson.SetBytes(payload, "error.message", msg)
