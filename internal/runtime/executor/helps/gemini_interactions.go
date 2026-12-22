@@ -22,6 +22,26 @@ const (
 	StreamScannerBuffer = 52_428_800
 )
 
+// geminiInteractionsReplaySignature returns the step's provider-issued Gemini
+// signature in replayable form, or "" when it is missing, foreign, corrupt or a
+// bypass sentinel.
+func geminiInteractionsReplaySignature(item gjson.Result, blockKind signature.SignatureBlockKind, allowVertexBareTink bool) string {
+	var raw string
+	for _, field := range []string{"signature", "thought_signature", "thoughtSignature"} {
+		if raw = strings.TrimSpace(item.Get(field).String()); raw != "" {
+			break
+		}
+	}
+	normalized, ok := signature.CompatibleSignatureForProviderBlock(signature.SignatureProviderGemini, raw, blockKind)
+	if !ok || signature.IsGeminiThoughtSignatureBypass(signature.SignaturePayloadWithoutProviderPrefix(normalized)) {
+		return ""
+	}
+	if !allowVertexBareTink && signature.IsGeminiVertexBareTinkSignature(normalized) {
+		return ""
+	}
+	return normalized
+}
+
 // SanitizeGeminiInteractionsUnsupportedInputIDs aligns input step IDs with the
 // official Gemini Interactions API schema:
 // - `function_call` (FunctionCallStep) requires `id` and rejects `call_id`
@@ -31,6 +51,10 @@ const (
 // allowVertexBareTink must be true only for the Vertex AI Interactions endpoint;
 // other endpoints reject Vertex bare-Tink thought signatures, so those thought
 // steps are dropped like any other incompatible signature.
+//
+// Gemini rejects a model turn whose first function call has no signature on the
+// call itself or on a preceding thought. When no valid signature survives, that
+// call gets Gemini's documented bypass sentinel.
 func SanitizeGeminiInteractionsUnsupportedInputIDs(body []byte, allowVertexBareTink bool) []byte {
 	input := gjson.GetBytes(body, "input")
 	if !input.IsArray() {
@@ -39,26 +63,16 @@ func SanitizeGeminiInteractionsUnsupportedInputIDs(body []byte, allowVertexBareT
 	items := input.Array()
 	kept := make([]string, 0, len(items))
 	changed := false
+	turnSigned := false
 	for _, item := range items {
 		rawItem := item.Raw
 		stepType := item.Get("type").String()
+		if stepType == "user_input" || stepType == "function_result" {
+			turnSigned = false
+		}
 		if stepType == "thought" {
-			sig := strings.TrimSpace(item.Get("signature").String())
-			if sig == "" {
-				sig = strings.TrimSpace(item.Get("thought_signature").String())
-			}
-			if sig == "" {
-				sig = strings.TrimSpace(item.Get("thoughtSignature").String())
-			}
-			normalizedSig, ok := signature.CompatibleSignatureForProviderBlock(
-				signature.SignatureProviderGemini,
-				sig,
-				signature.SignatureBlockKindGeminiModelPart,
-			)
-			if !allowVertexBareTink && ok && signature.IsGeminiVertexBareTinkSignature(normalizedSig) {
-				ok = false
-			}
-			if !ok || normalizedSig == "" || signature.IsGeminiThoughtSignatureBypass(signature.SignaturePayloadWithoutProviderPrefix(normalizedSig)) {
+			normalizedSig := geminiInteractionsReplaySignature(item, signature.SignatureBlockKindGeminiModelPart, allowVertexBareTink)
+			if normalizedSig == "" {
 				// Official Gemini Interactions API rejects thought steps without a
 				// valid Gemini signature (or with foreign/corrupt base64 signatures
 				// or "content" arrays).
@@ -76,9 +90,30 @@ func SanitizeGeminiInteractionsUnsupportedInputIDs(body []byte, allowVertexBareT
 				}
 			}
 			kept = append(kept, rawItem)
+			turnSigned = true
 			continue
 		}
 		if stepType == "function_call" {
+			callSig := geminiInteractionsReplaySignature(item, signature.SignatureBlockKindGeminiFunctionCall, allowVertexBareTink)
+			if callSig == "" && !turnSigned {
+				callSig = signature.GeminiSkipThoughtSignatureValidator
+			}
+			if callSig != "" {
+				turnSigned = true
+				if callSig != item.Get("signature").String() {
+					rawItem, _ = sjson.Set(rawItem, "signature", callSig)
+					changed = true
+				}
+			} else if item.Get("signature").Exists() {
+				rawItem, _ = sjson.Delete(rawItem, "signature")
+				changed = true
+			}
+			for _, alias := range []string{"thought_signature", "thoughtSignature"} {
+				if item.Get(alias).Exists() {
+					rawItem, _ = sjson.Delete(rawItem, alias)
+					changed = true
+				}
+			}
 			if !item.Get("id").Exists() && item.Get("call_id").Exists() {
 				rawItem, _ = sjson.Set(rawItem, "id", item.Get("call_id").String())
 				changed = true

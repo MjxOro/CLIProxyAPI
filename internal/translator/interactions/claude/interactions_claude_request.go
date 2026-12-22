@@ -228,9 +228,16 @@ func appendClaudeMessageToInteractions(items *[][]byte, pendingToolUseIDs *[]str
 		case "thinking":
 			flushContent()
 			text := part.Get("thinking").String()
-			if text != "" || preserveEmptyThinkingBlocks {
-				step := []byte(`{"type":"thought","content":[{"type":"text","text":""}]}`)
-				step, _ = sjson.SetBytes(step, "content.0.text", text)
+			signature := part.Get("signature").String()
+			if text != "" || signature != "" || preserveEmptyThinkingBlocks {
+				step := []byte(`{"type":"thought"}`)
+				if text != "" || signature == "" {
+					step, _ = sjson.SetRawBytes(step, "content", []byte(`[{"type":"text","text":""}]`))
+					step, _ = sjson.SetBytes(step, "content.0.text", text)
+				}
+				if signature != "" {
+					step, _ = sjson.SetBytes(step, "signature", signature)
+				}
 				*items = append(*items, step)
 				sendable++
 			}
@@ -300,6 +307,9 @@ func claudeToolUseToInteractions(part gjson.Result) []byte {
 	input := part.Get("input")
 	if input.Exists() && input.IsObject() {
 		step, _ = sjson.SetRawBytes(step, "arguments", []byte(input.Raw))
+	}
+	if signature := part.Get("signature").String(); signature != "" {
+		step, _ = sjson.SetBytes(step, "signature", signature)
 	}
 	return step
 }

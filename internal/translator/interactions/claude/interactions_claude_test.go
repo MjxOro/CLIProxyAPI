@@ -9,6 +9,42 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestInteractionsThoughtSignatureRoundTripsThroughClaude(t *testing.T) {
+	raw := []byte(`{"id":"i1","steps":[{"type":"thought","signature":"sig_thought"},{"type":"function_call","id":"t1","name":"read","arguments":{},"signature":"sig_call"}]}`)
+	message := ConvertInteractionsResponseToClaudeNonStream(context.Background(), "gemini-4-neon", nil, nil, raw, nil)
+	content := gjson.GetBytes(message, "content").Raw
+	request := []byte(`{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":` + content + `},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}]}`)
+	out, err := ConvertClaudeRequestToInteractions("gemini-4-neon", request, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gjson.GetBytes(out, `input.#(type=="thought").signature`).String(); got != "sig_thought" {
+		t.Fatalf("thought signature = %q, want sig_thought. Output: %s", got, out)
+	}
+	if got := gjson.GetBytes(out, `input.#(type=="function_call").signature`).String(); got != "sig_call" {
+		t.Fatalf("call signature = %q, want sig_call. Output: %s", got, out)
+	}
+}
+
+func TestInteractionsErrorEventEndsClaudeStream(t *testing.T) {
+	var param any
+	events := []string{
+		`data: {"event_type":"interaction.created","interaction":{"id":"i1"}}`,
+		`data: {"event_type":"error","error":{"message":"missing a thought_signature","code":"invalid_request"}}`,
+		`data: [DONE]`,
+	}
+	var out []byte
+	for _, event := range events {
+		out = append(out, bytes.Join(ConvertInteractionsResponseToClaude(context.Background(), "gemini-4-neon", nil, nil, []byte(event), &param), nil)...)
+	}
+	if !bytes.Contains(out, []byte(`"error":{"type":"invalid_request_error","message":"missing a thought_signature"}`)) {
+		t.Fatalf("upstream error was not surfaced: %s", out)
+	}
+	if bytes.Contains(out, []byte("message_stop")) {
+		t.Fatalf("errored stream must not report success: %s", out)
+	}
+}
+
 func TestConvertClaudeRequestToInteractionsMapsMessagesToolsAndStream(t *testing.T) {
 	raw := []byte(`{"model":"gemini-3.1-flash-lite","stream":true,"max_tokens":1024,"tools":[{"name":"get_weather","description":"Weather","input_schema":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}],"messages":[{"role":"user","content":[{"type":"text","text":"今天北京的天气怎么样？"}]}]}`)
 	out, _ := ConvertClaudeRequestToInteractions("gemini-3.1-flash-lite", raw, true)
