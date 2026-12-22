@@ -111,7 +111,10 @@ func newDeployHarness(t *testing.T, opts map[string]string) *deployHarness {
 printf '%%s\n' "$*" >>%q
 case "$1" in
   ps)
-    printf 'cliproxy-hub\ncliproxy-hub-blue\n'
+    # Two writes: a reader that quits on the first match must not turn a hit into a miss.
+    printf 'cliproxy-hub\n'
+    sleep 0.02
+    printf 'cliproxy-hub-blue\n'
     exit 0
     ;;
   inspect)

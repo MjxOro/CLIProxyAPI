@@ -1013,6 +1013,10 @@ type turnRequest struct {
 	Stream         bool             `json:"stream"`
 }
 
+// agyPlanSettings makes plan sessions read-only. agy's own --mode plan is only a prompt
+// instruction; deny rules hold even under --dangerously-skip-permissions and in subagents.
+const agyPlanSettings = `{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)","execute_url(*)"]}}`
+
 func validateMode(mode string) error {
 	switch strings.TrimSpace(mode) {
 	case "", "auto", "accept-edits", "plan":
@@ -1399,6 +1403,9 @@ func (s *Service) runAgyTurn(
 	}
 	if mode != "" {
 		args = append(args, "--mode", mode)
+	}
+	if strings.TrimSpace(mode) == "plan" {
+		args = append(args, "--settings", agyPlanSettings)
 	}
 	if convID != "" {
 		args = append(args, "--conversation", convID)

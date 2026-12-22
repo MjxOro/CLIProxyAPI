@@ -619,6 +619,92 @@ func TestAgySessionPruneTTLMaxAndDedupe(t *testing.T) {
 	}
 }
 
+func TestAgyPlanModeDeniesWritesAndCommands(t *testing.T) {
+	dir := t.TempDir()
+	captureLog := filepath.Join(dir, "settings.log")
+	agyBin := filepath.Join(dir, "agy")
+	agyScript := `#!/bin/sh
+set -eu
+if [ "${1:-}" = "models" ]; then
+  printf 'gemini-helium-high\tGemini Helium (High)\n'
+  exit 0
+fi
+settings="none"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --settings) settings="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '%s\n' "$settings" >> '` + captureLog + `'
+printf '{"event":"init","conversation_id":"conv-plan"}\n'
+printf '{"event":"result","result":{"conversation_id":"conv-plan","status":"SUCCESS","response":"ok","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}\n'
+`
+	if err := os.WriteFile(agyBin, []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(Config{
+		Agy:           agyBin,
+		Script:        "/bin/sh",
+		StateDir:      filepath.Join(dir, "state"),
+		AllowedRoots:  []string{dir},
+		StatusTimeout: 5 * time.Second,
+	})
+	t.Cleanup(svc.Close)
+	ts := httptest.NewServer(svc.Handler())
+	t.Cleanup(ts.Close)
+
+	post := func(path, body string) SessionDetail {
+		t.Helper()
+		resp, err := http.Post(ts.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("POST %s status = %d: %s", path, resp.StatusCode, b)
+		}
+		var out struct {
+			Session SessionDetail `json:"session"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Session
+	}
+	planned := post("/agy/sessions", `{"model":"gemini-helium","effort":"high","mode":"plan","prompt":"plan it"}`)
+	// A follow-up that omits the mode must stay read-only.
+	post("/agy/sessions/"+planned.ID+"/turns", `{"prompt":"refine it"}`)
+	post("/agy/sessions", `{"model":"gemini-helium","effort":"high","mode":"auto","prompt":"do it"}`)
+
+	raw, err := os.ReadFile(captureLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(got) != 3 {
+		t.Fatalf("captured %d turns, want 3: %q", len(got), got)
+	}
+	for i, settings := range got[:2] {
+		var parsed struct {
+			Permissions struct {
+				Deny []string `json:"deny"`
+			} `json:"permissions"`
+		}
+		if err := json.Unmarshal([]byte(settings), &parsed); err != nil {
+			t.Fatalf("plan turn %d settings %q: %v", i+1, settings, err)
+		}
+		denied := strings.Join(parsed.Permissions.Deny, " ")
+		if !strings.Contains(denied, "write_file(*)") || !strings.Contains(denied, "command(*)") {
+			t.Fatalf("plan turn %d denies %q, want writes and commands blocked", i+1, denied)
+		}
+	}
+	if got[2] != "none" {
+		t.Fatalf("auto session settings = %q, want none", got[2])
+	}
+}
+
 func TestAgyTurnAttachmentsStagePassAddDirAndCleanup(t *testing.T) {
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")

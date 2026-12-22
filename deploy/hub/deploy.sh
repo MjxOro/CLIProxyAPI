@@ -56,7 +56,7 @@ detect_active_slot() {
 			return
 		fi
 	fi
-	if docker ps --format '{{.Names}}' | grep -qx 'cliproxy-hub-green'; then
+	if grep -qx 'cliproxy-hub-green' <<<"$(docker ps --format '{{.Names}}')"; then
 		echo "green"
 	else
 		echo "blue"
@@ -157,7 +157,7 @@ old_container="cliproxy-hub-$old_slot"
 next_container="cliproxy-hub-$next_slot"
 
 legacy_single=0
-if docker ps -a --format '{{.Names}}' | grep -qx 'cliproxy-hub' && ! is_proxy_nginx; then
+if grep -qx 'cliproxy-hub' <<<"$(docker ps -a --format '{{.Names}}')" && ! is_proxy_nginx; then
 	legacy_single=1
 	next_slot="blue"
 	next_container="cliproxy-hub-blue"
@@ -181,7 +181,7 @@ rollback_cutover() {
 	log "$reason; reverting upstream to $old_slot and keeping $old_container active"
 	if ((legacy_single == 0)); then
 		write_upstream "$old_slot"
-		if docker ps --format '{{.Names}}' | grep -qx 'cliproxy-hub'; then
+		if grep -qx 'cliproxy-hub' <<<"$(docker ps --format '{{.Names}}')"; then
 			docker exec cliproxy-hub nginx -s reload >/dev/null 2>&1 || true
 		fi
 	fi
@@ -195,7 +195,7 @@ if ((legacy_single == 1)); then
 	log "migrating legacy single cliproxy-hub container to blue/green nginx edge"
 	docker rm -f cliproxy-hub >/dev/null 2>&1 || true
 	docker compose up -d --wait --no-build proxy || rollback_cutover "proxy start failed"
-elif ! docker ps --format '{{.Names}}' | grep -qx 'cliproxy-hub'; then
+elif ! grep -qx 'cliproxy-hub' <<<"$(docker ps --format '{{.Names}}')"; then
 	docker compose up -d --wait --no-build proxy || rollback_cutover "proxy start failed"
 else
 	if ! docker exec cliproxy-hub nginx -t >/dev/null; then
@@ -224,7 +224,7 @@ log "traffic switched to $next_container (commit $HUB_COMMIT)"
 docker compose up -d --no-build --no-recreate auth
 
 # Gracefully drain and remove the previous slot so in-flight requests finish cleanly.
-if ((legacy_single == 0)) && docker ps -a --format '{{.Names}}' | grep -qx "$old_container"; then
+if ((legacy_single == 0)) && grep -qx "$old_container" <<<"$(docker ps -a --format '{{.Names}}')"; then
 	log "draining and stopping previous slot $old_container"
 	docker stop -t 60 "$old_container" >/dev/null 2>&1 || true
 	docker rm "$old_container" >/dev/null 2>&1 || true
@@ -269,7 +269,7 @@ if command -v go >/dev/null; then
 		if [[ -S $sock ]] && command -v curl >/dev/null; then
 			wait_deadline=$((SECONDS + 30))
 			while ((SECONDS < wait_deadline)); do
-				if ! curl -fsS --max-time 2 --unix-socket "$sock" http://agent-login/agy/sessions 2>/dev/null | grep -q '"status":"running"'; then
+				if ! grep -q '"status":"running"' <<<"$(curl -fsS --max-time 2 --unix-socket "$sock" http://agent-login/agy/sessions 2>/dev/null)"; then
 					break
 				fi
 				log "waiting for active agy session turn to finish before restarting helper"

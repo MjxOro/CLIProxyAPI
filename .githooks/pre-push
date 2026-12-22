@@ -6,6 +6,10 @@ set -euo pipefail
 
 zero=0000000000000000000000000000000000000000
 repo="$(git rev-parse --show-toplevel)"
+# Pushing from a linked worktree exports GIT_DIR to hooks; tests that create scratch repos would
+# otherwise commit to and reconfigure this one.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:/usr/local/go/bin:$PATH"
 
 shas=()
