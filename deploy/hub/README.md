@@ -138,6 +138,8 @@ terminal agent over `/v1/agy/*` (forwarded through `agent-login.sock` to `clipro
 - `GET /v1/agy` discovers availability, host, models/efforts, quota and open sessions.
 - `POST /v1/agy/sessions` and `POST /v1/agy/sessions/:id/turns` run `agy --output-format stream-json`
   natively with `--conversation <id>` so `agy` keeps its own tools and warm prompt cache.
+- `"mode": "plan"` sessions are read-only: the hub denies file writes, shell commands, MCP tools and
+  browser actions, so a remote device can ask for a plan without `agy` changing the hub host.
 - `PUT /v1/agy/sessions/:id/workspace`, `GET /v1/agy/sessions/:id/diff` and `GET /v1/agy/sessions/:id/files/*`
   let remote devices sync a repo snapshot and pull edits back as a git patch.
 - Google OAuth login routes (`/agy/login`, `/agy/code`) remain exclusively behind oauth2-proxy on `/v8/management/agents/*`.
