@@ -344,4 +344,8 @@ test("OMP Pass (stencil) usage prices vendor-prefixed models", () => {
     assert.ok(Math.abs(estimate.usd - 0.037475) < 1e-6, `usd=${estimate.usd}`);
   }
   assert.equal(providerLinks("stencil")?.name, "OMP Pass");
+  assert.equal(providerLinks("stencil")?.console?.href, "https://cloud.stencil.so/");
+  assert.equal(providerLinks("stencil")?.pricing?.href, "https://cloud.stencil.so/");
+  assert.equal(providerLinks("meta")?.console?.href, "https://dev.meta.ai/");
+  assert.equal(providerLinks("agy")?.pricing?.href, "https://antigravity.google/pricing/");
 });

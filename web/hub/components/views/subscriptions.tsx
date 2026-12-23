@@ -484,7 +484,7 @@ function StencilConnectForm({ onClose, onError }: { readonly onClose: () => void
         Paste the OMP Pass key (<code className="tnum">sk-omp-…</code>) from your Stencil Cloud subscription. The hub shares the plan&apos;s
         5-hour and weekly allowance across every machine, exposes models as <code className="tnum">stencil/&lt;vendor&gt;/&lt;model&gt;</code>, and powers{" "}
         <code className="tnum">/v1/spotlight</code>.{" "}
-        <a className="text-accent underline underline-offset-2" href="https://omp.sh/" target="_blank" rel="noopener noreferrer">
+        <a className="text-accent underline underline-offset-2" href="https://cloud.stencil.so/" target="_blank" rel="noopener noreferrer">
           OMP Pass
         </a>
       </p>
