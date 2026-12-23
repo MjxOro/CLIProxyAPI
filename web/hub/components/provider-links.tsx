@@ -5,7 +5,7 @@ import { cx } from "./ui";
 /** Hardcoded plan-management links for subscription providers; never derived from server data. */
 const PLAN_LINKS: Readonly<Record<string, { readonly label: string; readonly href: string }>> = {
   "google-ai-ultra": { label: "Google AI Ultra plan", href: "https://ai.dev/ultra" },
-  stencil: { label: "OMP Pass plan", href: "https://omp.sh/" },
+  stencil: { label: "OMP Pass plan", href: "https://cloud.stencil.so/" },
   fireworks: { label: "Fireworks Nexus plan", href: "https://nexus.fireworks.ai/plans" },
 };
 
@@ -42,7 +42,7 @@ export function ProviderLinks({ provider, className }: { readonly provider: stri
           <ExternalLink aria-hidden className="size-3 shrink-0" />
         </a>
       ) : null}
-      {links?.pricing ? (
+      {links?.pricing && links.pricing.href !== safePlan?.href && links.pricing.href !== links.console?.href ? (
         <a
           href={links.pricing.href}
           target="_blank"

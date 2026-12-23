@@ -116,14 +116,17 @@ test("oracle: estimatePlanPrice infers rough monthly tiers from provider, planNa
     { name: "codex team", meta: { provider: "codex", planName: "team" }, wantUsd: 30, wantConfidence: "inferred" },
     { name: "codex pro", meta: { provider: "codex", planName: "pro" }, wantUsd: 200, wantConfidence: "inferred" },
 
-    // Google AI Ultra / agy / agy-host tiers
-    { name: "google-ai-ultra default", meta: { provider: "google-ai-ultra" }, wantUsd: 250, wantConfidence: "provider_default" },
-    { name: "google-ai-ultra explicit", meta: { provider: "google-ai-ultra", planName: "Google AI Ultra" }, wantUsd: 250, wantConfidence: "inferred" },
+    // Google AI Ultra / agy / agy-host tiers (I/O 2026: Plus $5, Pro $20, Ultra 5x $100, Ultra 20x $200)
+    { name: "google-ai-ultra default", meta: { provider: "google-ai-ultra" }, wantUsd: 100, wantConfidence: "provider_default" },
+    { name: "google-ai-ultra explicit", meta: { provider: "google-ai-ultra", planName: "Google AI Ultra" }, wantUsd: 100, wantConfidence: "inferred" },
+    { name: "google-ai-ultra 5x", meta: { provider: "google-ai-ultra", planName: "Google AI Ultra 5x" }, wantUsd: 100, wantConfidence: "inferred" },
+    { name: "google-ai-ultra 20x", meta: { provider: "google-ai-ultra", planName: "Google AI Ultra 20x" }, wantUsd: 200, wantConfidence: "inferred" },
     { name: "agy-host default", meta: { provider: "agy-host" }, wantUsd: 20, wantConfidence: "provider_default" },
-    { name: "agy-host ultra from planName", meta: { provider: "agy-host", planName: "Google AI Ultra" }, wantUsd: 250, wantConfidence: "inferred" },
-    { name: "agy-host ultra from legacy healthDetail", meta: { provider: "agy-host", healthDetail: "Plan: Google AI Ultra" }, wantUsd: 250, wantConfidence: "inferred" },
+    { name: "agy-host ultra from planName", meta: { provider: "agy-host", planName: "Google AI Ultra" }, wantUsd: 100, wantConfidence: "inferred" },
+    { name: "agy-host ultra from legacy healthDetail", meta: { provider: "agy-host", healthDetail: "Plan: Google AI Ultra" }, wantUsd: 100, wantConfidence: "inferred" },
     { name: "agy-host ignores non-Plan healthDetail", meta: { provider: "agy-host", healthDetail: "Gemini 5-hour limit reached (ultra fast)" }, wantUsd: 20, wantConfidence: "provider_default" },
     { name: "agy pro", meta: { provider: "agy", planName: "Google AI Pro" }, wantUsd: 20, wantConfidence: "inferred" },
+    { name: "agy plus", meta: { provider: "agy", planName: "Google AI Plus" }, wantUsd: 5, wantConfidence: "inferred" },
     { name: "antigravity free", meta: { provider: "antigravity", planName: "Free" }, wantUsd: 0, wantConfidence: "inferred" },
 
     // OMP Pass (Stencil Cloud)

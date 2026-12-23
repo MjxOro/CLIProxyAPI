@@ -78,7 +78,7 @@ export const PROVIDER_LINKS: Readonly<Record<ProviderKind, ProviderLinks>> = {
   },
   meta: {
     name: "Meta Model API",
-    console: { label: "Console", href: "https://platform.muse.ai/" },
+    console: { label: "Console", href: "https://dev.meta.ai/" },
     pricing: { label: "Pricing", href: "https://dev.meta.ai/docs/pricing-rate-limits" },
   },
   vercel: {
@@ -93,8 +93,8 @@ export const PROVIDER_LINKS: Readonly<Record<ProviderKind, ProviderLinks>> = {
   },
   stencil: {
     name: "OMP Pass",
-    console: { label: "Account", href: "https://omp.sh/" },
-    pricing: { label: "Pricing", href: "https://stencil.so/" },
+    console: { label: "Account", href: "https://cloud.stencil.so/" },
+    pricing: { label: "Pricing", href: "https://cloud.stencil.so/" },
   },
   opengateway: {
     name: "OpenGateway",
@@ -114,7 +114,7 @@ export const PROVIDER_LINKS: Readonly<Record<ProviderKind, ProviderLinks>> = {
   agy: {
     name: "Google Antigravity",
     console: { label: "Console", href: "https://antigravity.google/" },
-    pricing: { label: "Pricing", href: "https://ai.google.dev/gemini-api/docs/pricing" },
+    pricing: { label: "Pricing", href: "https://antigravity.google/pricing/" },
   },
 };
 
@@ -709,10 +709,16 @@ const OPENAI_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
   { match: /plus|personal|go/, usd: 20, label: "ChatGPT Plus" },
 ];
 
+// Official Google One AI plans (USD/mo, post-I/O 2026):
+// Free $0, AI Plus $4.99 (~$5), AI Pro $19.99 (~$20),
+// AI Ultra 5x $99.99 (~$100; CA$139.99), AI Ultra 20x $199.99 (~$200; CA$279.99, cut from $250).
 const GOOGLE_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
-  { match: /ultra/, usd: 250, label: "Google AI Ultra" },
+  { match: /ultra\s*20x|20x\s*ultra|ultra.*200/, usd: 200, label: "Google AI Ultra 20x" },
+  { match: /ultra\s*5x|5x\s*ultra|ultra.*100/, usd: 100, label: "Google AI Ultra 5x" },
+  { match: /ultra/, usd: 100, label: "Google AI Ultra" },
   { match: /free/, usd: 0, label: "Google AI Free" },
-  { match: /pro|plus|ai\s*pro/, usd: 20, label: "Google AI Pro" },
+  { match: /pro|ai\s*pro/, usd: 20, label: "Google AI Pro" },
+  { match: /plus|ai\s*plus/, usd: 5, label: "Google AI Plus" },
 ];
 
 const STENCIL_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
@@ -791,7 +797,7 @@ export function estimatePlanPrice(meta: PlanPriceMeta): EstimatedPlanPrice {
     const tier = matchTier(GOOGLE_TIER_RULES, combined) ?? (healthPlan ? matchTier(GOOGLE_TIER_RULES, healthPlan) : undefined);
     if (tier) return { monthlyUsd: tier.usd, basis: `${tier.label} est.`, confidence: "inferred" };
     if (provider === "google-ai-ultra") {
-      return { monthlyUsd: 250, basis: "Google AI Ultra default est.", confidence: "provider_default" };
+      return { monthlyUsd: 100, basis: "Google AI Ultra default est.", confidence: "provider_default" };
     }
     return { monthlyUsd: 20, basis: "Google AI plan default est.", confidence: "provider_default" };
   }
