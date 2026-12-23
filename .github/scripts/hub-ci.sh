@@ -56,7 +56,7 @@ check_deploy_scripts() {
 check_go() {
 	echo "hub-ci: go format"
 	local unformatted
-	unformatted=$(gofmt -l cmd/agent-login deploy/hub internal/agentlogin internal/hubstats internal/runtime/executor/agy_session_executor*.go sdk/cliproxy/service_agy_host*.go internal/api/server_agy*.go internal/api/handlers/management/hub*.go sdk/cliproxy/service_fireworks*.go sdk/cliproxy/service_opengateway*.go sdk/cliproxy/auth/fireworks_alias_test.go sdk/cliproxy/usage/manager.go sdk/cliproxy/usage/manager_test.go sdk/cliproxy/auth/conductor_home.go)
+	unformatted=$(gofmt -l cmd/agent-login cmd/agy-acp deploy/hub internal/acptunnel internal/agentlogin internal/hubstats internal/runtime/executor/agy_session_executor*.go sdk/cliproxy/service_agy_host*.go internal/api/server_agy*.go internal/api/handlers/management/hub*.go sdk/cliproxy/service_fireworks*.go sdk/cliproxy/service_opengateway*.go sdk/cliproxy/auth/fireworks_alias_test.go sdk/cliproxy/usage/manager.go sdk/cliproxy/usage/manager_test.go sdk/cliproxy/auth/conductor_home.go)
 	if [[ -n $unformatted ]]; then
 		echo "Unformatted files:"
 		echo "$unformatted"
@@ -64,7 +64,7 @@ check_go() {
 	fi
 
 	echo "hub-ci: go vet"
-	go vet ./cmd/agent-login/... ./deploy/hub/... ./internal/agentlogin/... ./internal/hubstats/... ./internal/api/... ./internal/config/... ./internal/redisqueue/... ./internal/runtime/executor/... ./sdk/cliproxy/...
+	go vet ./cmd/agent-login/... ./cmd/agy-acp/... ./deploy/hub/... ./internal/acptunnel/... ./internal/agentlogin/... ./internal/hubstats/... ./internal/api/... ./internal/config/... ./internal/redisqueue/... ./internal/runtime/executor/... ./sdk/cliproxy/...
 
 	echo "hub-ci: go test"
 	go test -race -count=1 ./cmd/agent-login/... ./deploy/hub/... ./internal/agentlogin/... ./internal/hubstats/... ./internal/redisqueue/... ./sdk/cliproxy/usage/...
@@ -78,6 +78,7 @@ check_go() {
 	out="$(mktemp -d)"
 	go build -o "$out/server" ./cmd/server
 	go build -o "$out/agent-login" ./cmd/agent-login
+	go build -o "$out/agy-acp" ./cmd/agy-acp
 	rm -rf "$out"
 }
 

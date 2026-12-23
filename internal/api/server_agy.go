@@ -18,6 +18,7 @@ var agySessionIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 func (s *Server) registerAgyRoutes(v1 *gin.RouterGroup) {
 	v1.GET("/agy", s.proxyAgyStatic("/agy/info"))
 	v1.GET("/agy/models", s.proxyAgyStatic("/agy/models"))
+	v1.GET("/agy/acp", s.proxyAgyStatic("/agy/acp"))
 	v1.GET("/agy/sessions", s.proxyAgyStatic("/agy/sessions"))
 	v1.POST("/agy/sessions", s.proxyAgyStatic("/agy/sessions"))
 	v1.GET("/agy/sessions/:id", s.proxyAgySession(""))

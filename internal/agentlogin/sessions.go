@@ -1073,6 +1073,7 @@ func (s *Service) handleAgyInfo(w http.ResponseWriter, r *http.Request) {
 			"info":     "/v1/agy",
 			"models":   "/v1/agy/models",
 			"sessions": "/v1/agy/sessions",
+			"acp":      "/v1/agy/acp",
 		},
 	})
 }
