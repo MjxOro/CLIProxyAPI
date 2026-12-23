@@ -142,6 +142,11 @@ terminal agent over `/v1/agy/*` (forwarded through `agent-login.sock` to `clipro
   browser actions, so a remote device can ask for a plan without `agy` changing the hub host.
 - `PUT /v1/agy/sessions/:id/workspace`, `GET /v1/agy/sessions/:id/diff` and `GET /v1/agy/sessions/:id/files/*`
   let remote devices sync a repo snapshot and pull edits back as a git patch.
+- `GET /v1/agy/acp` (WebSocket) runs `agy acp` for any Agent Client Protocol client. `agy`'s own tools
+  are off: it uses the MCP servers the client offers from its own loopback, tunneled over the same
+  connection, so work happens on the client's machine. `cmd/agy-acp` is the client side: build it
+  with `go build ./cmd/agy-acp` and use it wherever a client would start `agy acp`. It reads the hub
+  key from `CLIPROXY_API_KEY` or `~/.config/cliproxy/api-key`, and the hub URL from `CLIPROXY_BASE_URL`.
 - Google OAuth login routes (`/agy/login`, `/agy/code`) remain exclusively behind oauth2-proxy on `/v8/management/agents/*`.
 
 Logs: `docker logs -f cliproxy-hub`, `docker logs -f cliproxy-hub-auth`,

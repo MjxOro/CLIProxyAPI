@@ -542,6 +542,7 @@ func removeDir(dir string) {
 //	DELETE /agy/login  cancel it
 //	POST   /agy/code   {"code": "..."} finish it
 //	GET    /agy/quota  latest quota reading (?refresh=1 waits for a new one)
+//	GET    /agy/acp    agy's ACP server over a WebSocket, using the client's tools
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /agy", func(w http.ResponseWriter, r *http.Request) {
@@ -583,6 +584,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /agy/quota", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.Quota(r.Context(), r.URL.Query().Get("refresh") != ""))
 	})
+	mux.HandleFunc("GET /agy/acp", s.handleACP)
 	s.registerSessionRoutes(mux)
 	return mux
 }
