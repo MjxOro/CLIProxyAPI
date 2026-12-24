@@ -597,7 +597,7 @@ function AccountRow({ account, now }: { readonly account: Account; readonly now:
         <div className="mt-3 grid gap-2 pl-3.5 text-[12px] text-muted">
           <div className="flex flex-wrap gap-x-3 gap-y-1">
             <QuotaAsOf account={account} now={now} />
-            {account.provider === "google-ai-ultra" ? <ProviderLinks provider={account.provider} /> : null}
+            <ProviderLinks provider={account.provider} />
           </div>
           {!(loginProvider && account.can_refresh !== false) && urgent ? (
             <p>Fixed token: replace it with a new one (Claude: <code className="tnum">claude setup-token</code> and <code className="tnum">-claude-setup-token</code> on the hub), or remove it and connect the subscription.</p>
