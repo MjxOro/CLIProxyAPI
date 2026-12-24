@@ -8,10 +8,18 @@
 #   deploy/hub/deploy.sh --start    # boot/reload active slot + proxy + auth without building
 #
 # Env:
-#   HUB_SOURCE_DIR          checkout/worktree to build from (default: repo root of this script)
-#   HUB_HEALTH_TIMEOUT      seconds to wait for new slot healthz (default: 90)
-#   HUB_DISABLE_AUTODEPLOY  set to 1 to skip enabling cliproxy-hub-autodeploy.timer
+#   HUB_SOURCE_DIR              checkout/worktree to build from (default: repo root of this script)
+#   HUB_HEALTH_TIMEOUT          seconds to wait for new slot healthz (default: 90)
+#   HUB_ENABLE_AUTODEPLOY_TIMER set to 1 to enable the optional 2m fallback polling timer
+#   HUB_DISABLE_AUTODEPLOY      set to 1 to force skipping cliproxy-hub-autodeploy.timer
 set -euo pipefail
+
+if [[ -z ${XDG_RUNTIME_DIR:-} && -d "/run/user/$(id -u)" ]]; then
+	export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+fi
+if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} && -n ${XDG_RUNTIME_DIR:-} && -S "$XDG_RUNTIME_DIR/bus" ]]; then
+	export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -297,14 +305,14 @@ for cli in claude agy; do
 	printf 'cliproxy-agent-update@%s.timer\t%s\n' "$cli" "$(systemctl --user is-active "cliproxy-agent-update@$cli.timer")"
 done
 
-# Auto-deploy timer: polls origin/<HUB_DEPLOY_BRANCH> and triggers zero-downtime deploys
-# from an isolated worktree whenever new commits land (also invoked directly by GitHub Actions).
+# Optional fallback polling timer: hub-deploy.yml deploys main directly on the self-hosted
+# runner once hub-ci passes, so keep the 2m timer opt-in via HUB_ENABLE_AUTODEPLOY_TIMER=1.
 if [[ -f "$here/cliproxy-hub-autodeploy.service" && -f "$here/cliproxy-hub-autodeploy.timer" ]]; then
 	ad_unit="$(<"$here/cliproxy-hub-autodeploy.service")"
 	printf '%s\n' "${ad_unit//@REPO_DIR@/$repo}" >"$unit_dir/cliproxy-hub-autodeploy.service"
 	install -m644 "$here/cliproxy-hub-autodeploy.timer" "$unit_dir/cliproxy-hub-autodeploy.timer"
 	systemctl --user daemon-reload
-	if [[ ${HUB_DISABLE_AUTODEPLOY:-0} != "1" ]]; then
+	if [[ ${HUB_ENABLE_AUTODEPLOY_TIMER:-0} == "1" && ${HUB_DISABLE_AUTODEPLOY:-0} != "1" ]]; then
 		systemctl --user enable --now cliproxy-hub-autodeploy.timer >/dev/null 2>&1 || true
 		printf 'cliproxy-hub-autodeploy.timer\t%s\n' "$(systemctl --user is-active cliproxy-hub-autodeploy.timer 2>/dev/null || echo inactive)"
 	fi

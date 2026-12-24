@@ -1,13 +1,14 @@
 name: hub-deploy
 
-# Manual zero-downtime deployment trigger for the subscription hub:
-# Automatic zero-downtime blue/green deployment on main runs via the host's
-# cliproxy-hub-autodeploy.timer (deploy/hub/auto-deploy.sh).
-# This workflow keeps only manual workflow_dispatch (never pushing to an
-# unregistered self-hosted runner on every push), invoking the locked
-# auto-deploy.sh driver which builds from a clean detached worktree so active
-# local branches on the host are untouched.
+# Automatic zero-downtime blue/green deployment on main immediately after hub-ci
+# passes, plus manual workflow_dispatch. Invokes the locked auto-deploy.sh
+# driver on the host self-hosted runner, which builds from a clean detached
+# worktree so active local branches on the host are untouched.
 on:
+  workflow_run:
+    workflows: ["hub-ci"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       branch:
@@ -21,17 +22,34 @@ on:
         default: false
         type: boolean
 
+permissions:
+  contents: read
+  actions: read
+
 concurrency:
   group: cliproxy-hub-deploy
   cancel-in-progress: false
 
 jobs:
   deploy:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
     runs-on: [self-hosted, cliproxy-hub]
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HUB_DISABLE_AUTODEPLOY: "1"
     steps:
       - name: Zero-downtime blue/green deploy
         run: |
-          BRANCH="${{ inputs.branch || github.ref_name }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            BRANCH="${{ inputs.branch || github.ref_name }}"
+          else
+            BRANCH="${{ github.event.workflow_run.head_branch }}"
+          fi
           ARGS=(--from-ci --branch "$BRANCH")
           if [ "${{ inputs.force }}" = "true" ]; then
             ARGS+=(--force)

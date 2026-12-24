@@ -1,27 +1,29 @@
 name: hub-ci
 
+# Runs on the hardened self-hosted host runner ([self-hosted, cliproxy-hub]).
+# Triggered on push (and manual dispatch), never pull_request, so external fork
+# PRs cannot execute on the host runner while branch pushes in this repo still
+# satisfy main's required status checks.
 on:
-  pull_request:
   push:
     branches:
-      - main
-      - feat/subscription-hub
+      - "**"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: hub-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   hub-web:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cliproxy-hub]
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
       - name: Test and build hub dashboard
         run: .github/scripts/hub-ci.sh web
       - name: Upload built hub dashboard for Go embed tests
@@ -32,20 +34,17 @@ jobs:
           retention-days: 1
 
   deploy-scripts:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cliproxy-hub]
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
       - name: Verify deploy scripts and safety oracles
         run: .github/scripts/hub-ci.sh deploy-scripts
 
   go-checks:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cliproxy-hub]
+    timeout-minutes: 15
     needs: hub-web
     steps:
       - name: Checkout
@@ -55,10 +54,5 @@ jobs:
         with:
           name: hubweb-dist
           path: internal/api/hubweb/dist
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
       - name: Run Go format, vet, tests, and builds
         run: .github/scripts/hub-ci.sh go
