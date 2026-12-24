@@ -276,23 +276,49 @@ func fetchOpenGatewayModels(ctx context.Context, compat *config.OpenAICompatibil
 }
 
 func fetchOpenGatewayModelsJSON(ctx context.Context, baseURL string, compat *config.OpenAICompatibility) ([]openGatewayModelItem, error) {
-	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
-	if errReq != nil {
-		return nil, errReq
-	}
-	req.Header.Set("User-Agent", openGatewaySyncUserAgent)
+	apiKey := ""
 	if compat != nil {
 		for _, entry := range compat.APIKeyEntries {
 			if k := strings.TrimSpace(entry.APIKey); k != "" {
-				req.Header.Set("Authorization", "Bearer "+k)
+				apiKey = k
 				break
 			}
 		}
 	}
 
+	items, status, errFetch := requestOpenGatewayModelsJSON(ctx, baseURL, apiKey)
+	if errFetch != nil && apiKey != "" && shouldRetryOpenGatewayModelsUnauthenticated(status) {
+		// OpenGateway serves its public /v1/models catalog without auth, while
+		// billing-suspended or rejected keys fail authenticated requests with 401/402/403.
+		if fallbackItems, _, errFallback := requestOpenGatewayModelsJSON(ctx, baseURL, ""); errFallback == nil {
+			return fallbackItems, nil
+		}
+	}
+	return items, errFetch
+}
+
+func shouldRetryOpenGatewayModelsUnauthenticated(status int) bool {
+	switch status {
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden:
+		return true
+	default:
+		return false
+	}
+}
+
+func requestOpenGatewayModelsJSON(ctx context.Context, baseURL, apiKey string) ([]openGatewayModelItem, int, error) {
+	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
+	if errReq != nil {
+		return nil, 0, errReq
+	}
+	req.Header.Set("User-Agent", openGatewaySyncUserAgent)
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+
 	resp, errDo := openGatewayCatalogClient.Do(req)
 	if errDo != nil {
-		return nil, errDo
+		return nil, 0, errDo
 	}
 	defer func() {
 		if errClose := resp.Body.Close(); errClose != nil {
@@ -300,18 +326,18 @@ func fetchOpenGatewayModelsJSON(ctx context.Context, baseURL string, compat *con
 		}
 	}()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
+		return nil, resp.StatusCode, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
 
 	body, errRead := io.ReadAll(io.LimitReader(resp.Body, openGatewayMaxResponseSize))
 	if errRead != nil {
-		return nil, errRead
+		return nil, resp.StatusCode, errRead
 	}
 	var payload openGatewayModelsPayload
 	if errUnmarshal := json.Unmarshal(body, &payload); errUnmarshal != nil {
-		return nil, errUnmarshal
+		return nil, resp.StatusCode, errUnmarshal
 	}
-	return payload.Data, nil
+	return payload.Data, resp.StatusCode, nil
 }
 
 func fetchOpenGatewayVersionBadges(ctx context.Context, siteURL string) (map[string]string, error) {
