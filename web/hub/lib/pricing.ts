@@ -713,8 +713,8 @@ const OPENAI_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
 // Free $0, AI Plus $4.99 (~$5), AI Pro $19.99 (~$20),
 // AI Ultra 5x $99.99 (~$100; CA$139.99), AI Ultra 20x $199.99 (~$200; CA$279.99, cut from $250).
 const GOOGLE_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
-  { match: /\bultra\s*20x\b|\b20x\s*ultra\b/, usd: 200, label: "Google AI Ultra 20x" },
-  { match: /\bultra\s*5x\b|\b5x\s*ultra\b/, usd: 100, label: "Google AI Ultra 5x" },
+  { match: /\bultra\s*(?:\(\s*)?20x\b|\b20x\s*ultra\b/, usd: 200, label: "Google AI Ultra 20x" },
+  { match: /\bultra\s*(?:\(\s*)?5x\b|\b5x\s*ultra\b/, usd: 100, label: "Google AI Ultra 5x" },
   { match: /\bultra\b/, usd: 100, label: "Google AI Ultra" },
   { match: /\bfree\b/, usd: 0, label: "Google AI Free" },
   { match: /\bpro\b|\bai\s*pro\b/, usd: 20, label: "Google AI Pro" },

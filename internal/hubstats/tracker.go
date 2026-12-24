@@ -131,6 +131,7 @@ type Tracker struct {
 	db      *sql.DB
 	stop    chan struct{}
 	done    chan struct{}
+	closing chan struct{}
 	now     func() time.Time
 }
 
@@ -310,9 +311,16 @@ func (t *Tracker) PlanPrices() map[string]float64 {
 			log.Warnf("hub stats: skip unreadable plan price row: %v", errScan)
 			continue
 		}
+		if strings.TrimSpace(accountID) == "" || strings.ContainsFunc(accountID, unicode.IsControl) {
+			log.Warnf("hub stats: skip invalid plan price account id %q", accountID)
+			continue
+		}
 		if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 {
 			log.Warnf("hub stats: skip invalid plan price for %q: %v", accountID, price)
 			continue
+		}
+		if price == 0 {
+			price = 0 // normalize -0 to +0
 		}
 		prices[accountID] = price
 	}

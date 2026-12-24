@@ -134,7 +134,7 @@ func (t *Tracker) Open(path, legacyJSON string) error {
 	}
 
 	t.mu.Lock()
-	if t.db != nil {
+	if t.db != nil || t.closing != nil {
 		t.mu.Unlock()
 		closeDB(db)
 		return errors.New("the hub stats database is already open")
@@ -148,15 +148,36 @@ func (t *Tracker) Open(path, legacyJSON string) error {
 	return nil
 }
 
-// Close saves pending writes and closes the database.
+// Close saves pending writes and closes the database. Concurrent callers wait for the
+// active shutdown to finish so Close returns only after SQLite is closed.
 func (t *Tracker) Close() {
-	t.mu.Lock()
-	stop, done := t.stop, t.done
-	t.stop = nil
-	t.mu.Unlock()
-	if stop == nil {
+	if t == nil {
 		return
 	}
+	t.mu.Lock()
+	stop, done := t.stop, t.done
+	if stop == nil {
+		closing := t.closing
+		t.mu.Unlock()
+		if closing != nil {
+			<-closing
+		}
+		return
+	}
+	closing := make(chan struct{})
+	t.stop = nil
+	t.closing = closing
+	t.mu.Unlock()
+
+	defer func() {
+		t.mu.Lock()
+		if t.closing == closing {
+			t.closing = nil
+		}
+		t.mu.Unlock()
+		close(closing)
+	}()
+
 	close(stop)
 	<-done
 	if errFlush := t.flush(); errFlush != nil {

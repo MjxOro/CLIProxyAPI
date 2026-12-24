@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compact } from "./format";
 import {
+  estimatePlanPrice,
   estimateUsageCost,
   findModelRate,
   formatEstimate,
@@ -348,4 +349,9 @@ test("OMP Pass (stencil) usage prices vendor-prefixed models", () => {
   assert.equal(providerLinks("stencil")?.pricing?.href, "https://cloud.stencil.so/");
   assert.equal(providerLinks("meta")?.console?.href, "https://dev.meta.ai/");
   assert.equal(providerLinks("agy")?.pricing?.href, "https://antigravity.google/pricing/");
+});
+
+test("Google AI Ultra tier rules handle parenthesized multipliers", () => {
+  assert.equal(estimatePlanPrice({ provider: "google-ai-ultra", planName: "Google AI Ultra (20x)" }).monthlyUsd, 200);
+  assert.equal(estimatePlanPrice({ provider: "google-ai-ultra", planName: "Google AI Ultra (5x)" }).monthlyUsd, 100);
 });
