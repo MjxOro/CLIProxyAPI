@@ -2,7 +2,7 @@
 
 import { ChevronDown, LogIn, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { errorMessage } from "@/lib/api/client";
 import type { ApiError } from "@/lib/api/errors";
 import { addFireworksKey, removeFireworksKey } from "@/lib/api/fireworks";
@@ -27,11 +27,11 @@ import {
   formatCacheSaved,
   formatEstimate,
   formatSignedUSD,
+  formatUSD,
   PLAN_PRICE_PRESETS,
   resolvePlanPrice,
   type CostEstimate as CostEstimateValue,
   type PlanPriceMeta,
-  type PlanValue,
 } from "@/lib/pricing";
 import { FireworksPlanUsage } from "../fireworks-usage";
 import { ProviderLinks } from "../provider-links";
@@ -86,25 +86,23 @@ const KEY_KINDS: Readonly<Record<KeyKind, { readonly label: string; readonly id:
   },
 };
 
-/** Inline editor for a subscription's monthly fee and its API-equivalent value equation. */
-function PlanFeeControl({
-  accountId,
-  priceUsd,
-  estimate,
-  months,
-  planMeta,
-  onError,
-}: {
+interface PlanFeeControlProps {
   readonly accountId: string;
   readonly priceUsd: number | null | undefined;
   readonly estimate: CostEstimateValue;
   readonly months: number;
   readonly planMeta: PlanPriceMeta;
   readonly onError: (message: string) => void;
-}) {
+}
+
+/** Inline editor for a subscription's monthly fee and its API-equivalent value equation. */
+function PlanFeeControl({ accountId, priceUsd, estimate, months, planMeta, onError }: PlanFeeControlProps) {
   const { hub } = useHub();
   const [editing, setEditing] = useState(false);
   const [custom, setCustom] = useState(priceUsd != null ? String(priceUsd) : "");
+  useEffect(() => {
+    setCustom(priceUsd != null ? String(priceUsd) : "");
+  }, [priceUsd]);
   const resolved = resolvePlanPrice(priceUsd, planMeta);
   const value = computePlanValue(estimate, priceUsd, months, {
     estimatedMonthlyPriceUsd: resolved.monthlyUsd,
@@ -138,7 +136,7 @@ function PlanFeeControl({
           API-equiv. <span className="font-medium text-fg">{formatEstimate(estimate)}</span> −{" "}
           {value.priceSource === "estimated" ? "est. " : ""}plan{" "}
           <span className="font-medium text-fg">
-            {value.monthlyPriceUsd != null ? `$${value.monthlyPriceUsd}×${months}` : ""}
+            {value.monthlyPriceUsd != null ? `${formatUSD(value.monthlyPriceUsd)}×${months}` : ""}
           </span>{" "}
           ={" "}
           <span className={`font-medium ${value.netSavedUsd >= 0 ? "text-ok" : "text-bad"}`}>
@@ -157,7 +155,7 @@ function PlanFeeControl({
           {value.status === "unavailable" && value.monthlyPriceUsd != null ? (
             <span>
               {" "}
-              · est. plan ${value.monthlyPriceUsd}×{months}
+              · {value.priceSource === "estimated" ? "est. " : ""}plan {formatUSD(value.monthlyPriceUsd)}×{months}
             </span>
           ) : null}
         </span>
@@ -264,7 +262,6 @@ function StencilSubscriptionRow({ entry, now, onError }: { readonly entry: Stenc
   const { hub } = useHub();
   const health = healthOf(entry.health ?? "ok");
   const estimate = estimateAccountCost(entry.token_usage, "stencil");
-  const hasUsage = (entry.token_usage?.requests ?? 0) > 0;
   const months = billingMonthsElapsed(hub.data?.trackingStartedAt, now);
   const removeMutation = useMutation<unknown, ApiError, void>({
     mutationFn: () => apiQueryFn(removeStencilKey(entry.id)),
@@ -312,22 +309,20 @@ function StencilSubscriptionRow({ entry, now, onError }: { readonly entry: Stenc
         />
       </div>
       {entry.plan_exempt ? <p className="mt-1 pl-3.5 text-[11px] text-muted">Usage on this account is not metered.</p> : null}
-      {hasUsage && estimate.status !== "unavailable" ? (
-        <PlanFeeControl
-          accountId={entry.id}
-          priceUsd={entry.plan_price_usd}
-          estimate={estimate}
-          months={months}
-          planMeta={{
-            provider: "stencil",
-            planName: entry.plan_name,
-            planStatus: entry.plan_status,
-            planExempt: entry.plan_exempt,
-            healthDetail: entry.health_detail,
-          }}
-          onError={onError}
-        />
-      ) : null}
+      <PlanFeeControl
+        accountId={entry.id}
+        priceUsd={entry.plan_price_usd}
+        estimate={estimate}
+        months={months}
+        planMeta={{
+          provider: "stencil",
+          planName: entry.plan_name,
+          planStatus: entry.plan_status,
+          planExempt: entry.plan_exempt,
+          healthDetail: entry.health_detail,
+        }}
+        onError={onError}
+      />
     </li>
   );
 }

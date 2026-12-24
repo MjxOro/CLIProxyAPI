@@ -319,8 +319,9 @@ func (h *Handler) hubAgyAccount(ctx context.Context, usage hubstats.TokenUsage) 
 		return nil
 	}
 	health, detail := hubHealthOK, ""
-	if agyQuota.PlanTier != "" {
-		detail = "Plan: " + agyQuota.PlanTier
+	planName := hubSanitizePlanName(agyQuota.PlanTier)
+	if planName != "" {
+		detail = "Plan: " + planName
 	}
 	for _, window := range agyQuota.Windows {
 		if window.Exhausted {
@@ -343,7 +344,7 @@ func (h *Handler) hubAgyAccount(ctx context.Context, usage hubstats.TokenUsage) 
 		"quota_windows": windows,
 		"token_usage":   usage,
 	}
-	if planName := hubSanitizePlanName(agyQuota.PlanTier); planName != "" {
+	if planName != "" {
 		entry["plan_name"] = planName
 	}
 	if agyQuota.Email != "" {
@@ -368,7 +369,9 @@ func hubAccountPlanName(auth *coreauth.Auth) string {
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
 		if claims := extractCodexIDTokenClaims(auth); claims != nil {
 			if planType, _ := claims["plan_type"].(string); planType != "" {
-				return hubSanitizePlanName(planType)
+				if planName := hubSanitizePlanName(planType); planName != "" {
+					return planName
+				}
 			}
 		}
 	}

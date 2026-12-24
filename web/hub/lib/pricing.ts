@@ -695,48 +695,64 @@ type PlanEstimateRule = {
 };
 
 const CLAUDE_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
-  { match: /max\s*20x|20x|max.*20/, usd: 200, label: "Claude Max 20x" },
-  { match: /max\s*5x|5x|max|pro\s*max/, usd: 100, label: "Claude Max 5x" },
-  { match: /team|enterprise/, usd: 30, label: "Claude Team" },
-  { match: /free/, usd: 0, label: "Claude Free" },
-  { match: /pro|plus|standard|starter/, usd: 20, label: "Claude Pro" },
+  { match: /\bmax\s*20x\b|\b20x\b/, usd: 200, label: "Claude Max 20x" },
+  { match: /\bmax\s*5x\b|\b5x\b|\bmax\b|\bpro\s+max\b/, usd: 100, label: "Claude Max 5x" },
+  { match: /\bteam\b|\benterprise\b/, usd: 30, label: "Claude Team" },
+  { match: /\bfree\b/, usd: 0, label: "Claude Free" },
+  { match: /\bpro\b|\bplus\b|\bstandard\b|\bstarter\b/, usd: 20, label: "Claude Pro" },
 ];
 
 const OPENAI_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
-  { match: /pro/, usd: 200, label: "ChatGPT Pro" },
-  { match: /team|enterprise|business/, usd: 30, label: "ChatGPT Team" },
-  { match: /free/, usd: 0, label: "ChatGPT Free" },
-  { match: /plus|personal|go/, usd: 20, label: "ChatGPT Plus" },
+  { match: /\bpro\b/, usd: 200, label: "ChatGPT Pro" },
+  { match: /\bteam\b|\benterprise\b|\bbusiness\b/, usd: 30, label: "ChatGPT Team" },
+  { match: /\bfree\b/, usd: 0, label: "ChatGPT Free" },
+  { match: /\bplus\b|\bpersonal\b|\bgo\b/, usd: 20, label: "ChatGPT Plus" },
 ];
 
 // Official Google One AI plans (USD/mo, post-I/O 2026):
 // Free $0, AI Plus $4.99 (~$5), AI Pro $19.99 (~$20),
 // AI Ultra 5x $99.99 (~$100; CA$139.99), AI Ultra 20x $199.99 (~$200; CA$279.99, cut from $250).
 const GOOGLE_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
-  { match: /ultra\s*20x|20x\s*ultra|ultra.*200/, usd: 200, label: "Google AI Ultra 20x" },
-  { match: /ultra\s*5x|5x\s*ultra|ultra.*100/, usd: 100, label: "Google AI Ultra 5x" },
-  { match: /ultra/, usd: 100, label: "Google AI Ultra" },
-  { match: /free/, usd: 0, label: "Google AI Free" },
-  { match: /pro|ai\s*pro/, usd: 20, label: "Google AI Pro" },
-  { match: /plus|ai\s*plus/, usd: 5, label: "Google AI Plus" },
+  { match: /\bultra\s*20x\b|\b20x\s*ultra\b/, usd: 200, label: "Google AI Ultra 20x" },
+  { match: /\bultra\s*5x\b|\b5x\s*ultra\b/, usd: 100, label: "Google AI Ultra 5x" },
+  { match: /\bultra\b/, usd: 100, label: "Google AI Ultra" },
+  { match: /\bfree\b/, usd: 0, label: "Google AI Free" },
+  { match: /\bpro\b|\bai\s*pro\b/, usd: 20, label: "Google AI Pro" },
+  { match: /\bplus\b|\bai\s*plus\b/, usd: 5, label: "Google AI Plus" },
 ];
 
 const STENCIL_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
-  { match: /max/, usd: 200, label: "OMP Pass Max" },
-  { match: /team|enterprise|pro\+/, usd: 100, label: "OMP Pass Team" },
-  { match: /pro|plus|standard/, usd: 20, label: "OMP Pass Pro" },
+  { match: /\bmax\b/, usd: 200, label: "OMP Pass Max" },
+  { match: /\bteam\b|\benterprise\b|\bpro\+/, usd: 100, label: "OMP Pass Team" },
+  { match: /\bpro\b|\bplus\b|\bstandard\b/, usd: 20, label: "OMP Pass Pro" },
 ];
 
 const FIREWORKS_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
-  { match: /team|business/, usd: 10, label: "Fireworks Nexus Team" },
-  { match: /pro|plus/, usd: 8, label: "Fireworks Nexus Pro" },
+  { match: /\bteam\b|\bbusiness\b/, usd: 10, label: "Fireworks Nexus Team" },
+  { match: /\bpro\b|\bplus\b/, usd: 8, label: "Fireworks Nexus Pro" },
 ];
 
 const KIMI_TIER_RULES: ReadonlyArray<PlanEstimateRule> = [
-  { match: /max|pro/, usd: 100, label: "Kimi Max" },
-  { match: /free/, usd: 0, label: "Kimi Free" },
-  { match: /plus|standard|go|moonshot/, usd: 20, label: "Kimi Pro" },
+  { match: /\bmax\b|\bpro\b/, usd: 100, label: "Kimi Max" },
+  { match: /\bfree\b/, usd: 0, label: "Kimi Free" },
+  { match: /\bplus\b|\bstandard\b|\bgo\b|\bmoonshot\b/, usd: 20, label: "Kimi Pro" },
 ];
+
+const PAY_PER_USE_PROVIDERS: Readonly<Record<string, true>> = {
+  gemini: true,
+  "google-ai-api": true,
+  "google-ai-studio": true,
+  "gemini-api": true,
+  "gemini-apikey": true,
+  meta: true,
+  vercel: true,
+  openrouter: true,
+  "openai-compatibility": true,
+  "claude-api": true,
+  "anthropic-api": true,
+  "fireworks-serverless": true,
+  "fireworks-api": true,
+};
 
 const MAX_PLAN_TEXT = 128;
 
@@ -761,6 +777,9 @@ export function estimatePlanPrice(meta: PlanPriceMeta): EstimatedPlanPrice {
   const planStatus = boundedPlanText(meta.planStatus).toLowerCase();
   const healthDetail = boundedPlanText(meta.healthDetail);
   if (!provider) return { monthlyUsd: null, basis: "", confidence: "none" };
+  if (PAY_PER_USE_PROVIDERS[provider] || /(?:^|-)(?:api|apikey|api-key|serverless|compatibility)(?:$|-)/.test(provider)) {
+    return { monthlyUsd: null, basis: "", confidence: "none" };
+  }
 
   const combined = `${planName} ${planStatus}`.trim();
   const healthPlan = /^plan:\s*(.+)$/i.exec(healthDetail)?.[1]?.toLowerCase() ?? "";

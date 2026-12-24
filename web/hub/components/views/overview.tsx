@@ -240,6 +240,8 @@ export function OverviewView() {
         estimatedMonthlyPriceUsd: resolvePlanPrice(entry.plan_price_usd, {
           provider: "fireworks",
           planName: entry.plan_name,
+          planStatus: entry.plan_status,
+          healthDetail: entry.health_detail,
         }).monthlyUsd,
         estimate: fireworksEstimates[i]!,
       })),
