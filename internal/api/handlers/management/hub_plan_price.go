@@ -60,7 +60,7 @@ func (h *Handler) SetHubPlanPrice(c *gin.Context) {
 	}
 
 	var monthlyUSD *float64
-	if string(priceRaw) != "null" {
+	if strings.TrimSpace(string(priceRaw)) != "null" {
 		var value float64
 		if errPrice := json.Unmarshal(priceRaw, &value); errPrice != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "monthly_usd must be a number or null"})
@@ -69,6 +69,9 @@ func (h *Handler) SetHubPlanPrice(c *gin.Context) {
 		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > hubPlanPriceMaxUSD {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "monthly_usd must be between 0 and 100000"})
 			return
+		}
+		if value == 0 {
+			value = 0 // normalize -0 to +0
 		}
 		monthlyUSD = &value
 	}

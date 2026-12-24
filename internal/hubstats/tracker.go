@@ -11,9 +11,11 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
@@ -259,8 +261,23 @@ func (t *Tracker) Quotas() map[string]SavedQuota {
 }
 
 // SetPlanPrice stores or clears the monthly subscription price for one credential ID.
-// It fails when the database is not open so callers can report the problem.
+// It fails when the database is not open or the input is invalid so callers can report
+// the problem without corrupting stored prices.
 func (t *Tracker) SetPlanPrice(accountID string, monthlyUSD *float64) error {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" || strings.ContainsFunc(accountID, unicode.IsControl) {
+		return errors.New("invalid plan price account id")
+	}
+	if monthlyUSD != nil {
+		price := *monthlyUSD
+		if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 {
+			return errors.New("invalid plan price amount")
+		}
+		if price == 0 {
+			price = 0 // normalize -0 to +0
+		}
+		monthlyUSD = &price
+	}
 	db := t.flushForRead()
 	if db == nil {
 		return errors.New("hub stats database is not open")
@@ -290,9 +307,12 @@ func (t *Tracker) PlanPrices() map[string]float64 {
 		var accountID string
 		var price float64
 		if errScan := rows.Scan(&accountID, &price); errScan != nil {
-			log.Warnf("hub stats: read plan prices: %v", errScan)
-			closeRows(rows)
-			return prices
+			log.Warnf("hub stats: skip unreadable plan price row: %v", errScan)
+			continue
+		}
+		if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 {
+			log.Warnf("hub stats: skip invalid plan price for %q: %v", accountID, price)
+			continue
 		}
 		prices[accountID] = price
 	}
