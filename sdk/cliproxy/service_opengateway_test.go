@@ -544,3 +544,122 @@ func TestOpenGatewayCacheTTLWithMockClock(t *testing.T) {
 		t.Fatalf("post-TTL hits = %d, want 2", got)
 	}
 }
+
+func TestOpenGatewayModelsJSONRetriesUnauthenticatedOnAuthOrBillingStatus(t *testing.T) {
+	statuses := []int{http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden}
+	for _, rejectStatus := range statuses {
+		t.Run(http.StatusText(rejectStatus), func(t *testing.T) {
+			resetOpenGatewayTestState(t)
+
+			var (
+				authHits   atomic.Int32
+				unauthHits atomic.Int32
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/models":
+					if r.Header.Get("Authorization") != "" {
+						authHits.Add(1)
+						http.Error(w, `{"error":{"code":"insufficient_balance"}}`, rejectStatus)
+						return
+					}
+					unauthHits.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{
+						"object": "list",
+						"data": [
+							{"id": "deepseek/deepseek-v4.1-flash-ultrafast", "status": "active", "context_window": 1000000},
+							{"id": "deepseek/deepseek-v4.1-flash-eco", "status": "active", "context_window": 1000000}
+						]
+					}`))
+				case "/models":
+					w.Header().Set("Content-Type", "text/html")
+					_, _ = w.Write([]byte(`
+						<a href="/models/deepseek/deepseek-v4.1-flash-ultrafast">deepseek-v4.1-flash-ultrafast (1214)</a>
+						<a href="/models/deepseek/deepseek-v4.1-flash-eco">deepseek-v4.1-flash-eco (1214)</a>
+					`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			openGatewayCatalogClient = srv.Client()
+
+			compat := &config.OpenAICompatibility{
+				Name:    "opengateway",
+				BaseURL: srv.URL + "/v1",
+				APIKeyEntries: []config.OpenAICompatibilityAPIKey{
+					{APIKey: "suspended-og-key"},
+				},
+				Models: []config.OpenAICompatibilityModel{
+					{Name: "deepseek/deepseek-v4.1-flash-ultrafast", Alias: "deepseek/deepseek-v4.1-flash-ultrafast"},
+				},
+			}
+
+			models := buildOpenAICompatibilityConfigModels(compat)
+			if got := authHits.Load(); got != 1 {
+				t.Fatalf("authHits = %d, want 1", got)
+			}
+			if got := unauthHits.Load(); got != 1 {
+				t.Fatalf("unauthHits = %d, want 1", got)
+			}
+
+			byID := make(map[string]*ModelInfo, len(models))
+			for _, m := range models {
+				byID[m.ID] = m
+			}
+			eco := byID["deepseek/deepseek-v4.1-flash-eco"]
+			if eco == nil || eco.Hidden || eco.DisplayName != "DeepSeek V4.1 Flash 1214 Eco" {
+				t.Fatalf("expected auto-discovered visible deepseek-v4.1-flash-eco via unauth fallback, got %+v", eco)
+			}
+		})
+	}
+}
+
+func TestOpenGatewayModelsJSONDoesNotRetryUnauthenticatedOnServerError(t *testing.T) {
+	resetOpenGatewayTestState(t)
+
+	var (
+		authHits   atomic.Int32
+		unauthHits atomic.Int32
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			if r.Header.Get("Authorization") != "" {
+				authHits.Add(1)
+				http.Error(w, "bad gateway", http.StatusBadGateway)
+				return
+			}
+			unauthHits.Add(1)
+			http.Error(w, "should not be called", http.StatusInternalServerError)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	openGatewayCatalogClient = srv.Client()
+
+	compat := &config.OpenAICompatibility{
+		Name:    "opengateway",
+		BaseURL: srv.URL + "/v1",
+		APIKeyEntries: []config.OpenAICompatibilityAPIKey{
+			{APIKey: "og-key"},
+		},
+		Models: []config.OpenAICompatibilityModel{
+			{Name: "deepseek/deepseek-v4.1-flash-ultrafast", Alias: "deepseek/deepseek-v4.1-flash-ultrafast"},
+		},
+	}
+
+	models := buildOpenAICompatibilityConfigModels(compat)
+	if got := authHits.Load(); got != 1 {
+		t.Fatalf("authHits = %d, want 1", got)
+	}
+	if got := unauthHits.Load(); got != 0 {
+		t.Fatalf("unauthHits = %d, want 0", got)
+	}
+	if len(models) != 1 || models[0].ID != "deepseek/deepseek-v4.1-flash-ultrafast" {
+		t.Fatalf("expected static fallback on 502, got %+v", models)
+	}
+}
