@@ -34,7 +34,7 @@ carrying it, so after the Google login the dashboard needs nothing else.
 | `cliproxy-hub.service` | yes | systemd unit: `deploy.sh --start` at boot |
 | `cliproxy-agent-login.service` | yes | systemd user unit for the host-side agent sign-in & persistent `/v1/agy` session helper (`cmd/agent-login`); `deploy.sh` installs it |
 | `cliproxy-agent-update@.service`, `cliproxy-agent-update@.timer` | yes | systemd user units: daily `claude update` and `agy update` on the host (`@claude`, `@agy`); `deploy.sh` installs and enables them |
-| `cliproxy-hub-autodeploy.service`, `cliproxy-hub-autodeploy.timer` | yes | systemd user units: polls `origin/<HUB_DEPLOY_BRANCH>` every 2m and triggers zero-downtime deploys |
+| `cliproxy-hub-autodeploy.service`, `cliproxy-hub-autodeploy.timer` | yes | Optional fallback systemd user units (`HUB_ENABLE_AUTODEPLOY_TIMER=1`): polls `origin/<HUB_DEPLOY_BRANCH>` every 2m |
 | `traefik-route.yml` | yes | Template for the Traefik file route |
 | `allowed-emails.txt` | no | Google accounts allowed in, one per line (`allowed-emails.example.txt`) |
 
@@ -70,16 +70,16 @@ deploy/hub/deploy.sh               # manual zero-downtime deploy from current ch
 deploy/hub/auto-deploy.sh --force  # deploy origin/<HUB_DEPLOY_BRANCH> from a clean worktree
 ```
 
-Continuous deployment runs automatically in two compatible ways (serialized via `flock`):
-- **Host timer (`cliproxy-hub-autodeploy.timer`):** installed and enabled by `deploy.sh`; polls
-  `origin/<HUB_DEPLOY_BRANCH>` every 2 minutes and builds from a clean detached worktree without
-  touching your local checkout. It deploys a commit only after its `hub-ci.yml` run has passed
-  (checked with `gh`); while CI is running or after it fails, the live slot stays as it is.
-- **GitHub Actions (`.github/workflows/hub-ci.yml` + `.github/workflows/hub-deploy.yml`):**
-  `hub-ci.yml` validates Go formatting, `go vet`, Go/deploy/web tests, builds, and deploy scripts
-  on every PR and push; `hub-deploy.yml` is a manual `workflow_dispatch` deploy (still gated on
-  `hub-ci.yml` unless `force: true` is set) that runs when a `[self-hosted, cliproxy-hub]` runner
-  is attached.
+Continuous integration and deployment run on the host's self-hosted GitHub Actions runner
+(`[self-hosted, cliproxy-hub]`, installed as `actions.runner.MjxOro-CLIProxyAPI.kitchen-cliproxy.service`):
+- **CI (`.github/workflows/hub-ci.yml`):** triggered on `push` (never `pull_request`, so external
+  fork PRs cannot run on the host runner) and manual dispatch. Validates `web/hub`, deploy scripts
+  + safety oracles, and Go formatting/vet/tests/builds while satisfying `main`'s required checks.
+- **Deploy (`.github/workflows/hub-deploy.yml`):** triggered immediately via `workflow_run` when
+  `hub-ci` succeeds on `main` (and via manual `workflow_dispatch`), invoking `auto-deploy.sh`
+  (serialized via `flock` in an isolated detached worktree).
+- **Optional fallback timer (`cliproxy-hub-autodeploy.timer`):** disabled by default now that
+  GitHub Actions deploys `main` directly; opt in with `HUB_ENABLE_AUTODEPLOY_TIMER=1`.
 
 Never `docker restart` or `docker compose up` a backend slot by hand to apply a change: run
 `deploy/hub/deploy.sh` (code) or `sudo systemctl reload cliproxy-hub` (`.env`). nginx re-resolves the
