@@ -452,3 +452,58 @@ func TestManager_MarkResult_CredentialScopeDoesNotInheritModelBackoffLevel(t *te
 		})
 	}
 }
+
+func TestManager_ClientModelProjection_PaymentRequiredKeepsModelListedAndExpires(t *testing.T) {
+	previous := quotaCooldownDisabled.Load()
+	quotaCooldownDisabled.Store(false)
+	t.Cleanup(func() { quotaCooldownDisabled.Store(previous) })
+
+	const modelID = "deepseek/deepseek-v4.1-flash-eco-payment-test"
+	m, auth := newCooldownMonotonicManager(t, modelID)
+
+	before := time.Now()
+	m.MarkResult(context.Background(), Result{
+		AuthID:   auth.ID,
+		Provider: auth.Provider,
+		Model:    modelID,
+		Success:  false,
+		Error: &Error{
+			HTTPStatus: http.StatusPaymentRequired,
+			Message:    `{"error":{"message":"Your account has no available balance. The API key is suspended for billing.","type":"insufficient_quota","code":"insufficient_balance"}}`,
+		},
+	})
+
+	snap, _ := m.GetByID(auth.ID)
+	state := existingModelState(snap, canonicalModelKey(modelID))
+	if state == nil || !state.Unavailable || state.NextRetryAfter.Before(before.Add(25*time.Minute)) {
+		t.Fatalf("precondition failed: expected ~30m 402 cooldown, got state=%+v", state)
+	}
+
+	activeProj := m.clientModelProjectionForAuth(snap, modelID, time.Now())
+	if !activeProj.Suspended || activeProj.SuspendReason != "payment_required" || !activeProj.SuspendedUntil.Equal(state.NextRetryAfter) {
+		t.Fatalf("active 402 projection = %+v, want Suspended=true SuspendReason=payment_required SuspendedUntil=%v", activeProj, state.NextRetryAfter)
+	}
+
+	listed := false
+	for _, entry := range registry.GetGlobalRegistry().GetAvailableModels("openai") {
+		if id, _ := entry["id"].(string); id == modelID {
+			listed = true
+			break
+		}
+	}
+	if !listed {
+		t.Fatalf("model %q disappeared from /v1/models after upstream HTTP 402", modelID)
+	}
+
+	expiredProj := m.clientModelProjectionForAuth(snap, modelID, state.NextRetryAfter.Add(time.Second))
+	if expiredProj.Suspended {
+		t.Fatalf("expired 402 projection still reports Suspended=true: %+v", expiredProj)
+	}
+
+	disabledSnap := snap.Clone()
+	disabledSnap.Disabled = true
+	disabledProj := m.clientModelProjectionForAuth(disabledSnap, modelID, time.Now())
+	if !disabledProj.Suspended || disabledProj.SuspendReason != "disabled" || !disabledProj.SuspendedUntil.IsZero() {
+		t.Fatalf("disabled auth projection = %+v, want Suspended=true SuspendReason=disabled SuspendedUntil=zero", disabledProj)
+	}
+}

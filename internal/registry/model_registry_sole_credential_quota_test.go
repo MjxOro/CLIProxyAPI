@@ -82,3 +82,109 @@ func TestCredentialQuotaKeepsSoleCredentialModelsListed(t *testing.T) {
 		}
 	}
 }
+
+func TestPaymentRequiredKeepsSoleCredentialModelsListed(t *testing.T) {
+	r := newTestModelRegistry()
+	const modelID = "deepseek/deepseek-v4.1-flash-eco"
+	r.RegisterClient("opengateway-key", "opengateway", []*ModelInfo{
+		{ID: modelID, OwnedBy: "opengateway", Type: "openai-compatibility"},
+	})
+	_, epoch := r.GetModelsAndEpochForClient("opengateway-key")
+	until := time.Now().Add(30 * time.Minute)
+	if !r.ApplyClientModelProjections("opengateway-key", epoch, 1, []ClientModelProjection{
+		{ModelID: modelID, Suspended: true, SuspendReason: "payment_required", SuspendedUntil: until},
+	}) {
+		t.Fatal("failed to apply payment_required projection")
+	}
+
+	if got := r.GetAvailableModels("openai"); len(got) != 1 || got[0]["id"] != modelID {
+		t.Errorf("/v1/models hid sole payment_required model: got %v", got)
+	}
+	if got := r.GetAvailableModelsByProvider("opengateway"); len(got) != 1 || got[0].ID != modelID {
+		t.Errorf("provider catalog hid sole payment_required model: got %v", got)
+	}
+	if got := r.GetAvailableModelInfos(); len(got) != 1 || got[0].ID != modelID {
+		t.Errorf("metadata catalog hid sole payment_required model: got %v", got)
+	}
+	if got := r.GetModelCount(modelID); got != 0 {
+		t.Errorf("GetModelCount during payment_required cooldown = %d, want 0", got)
+	}
+	if !r.IsModelSuspendedForClient("opengateway-key", modelID) {
+		t.Error("IsModelSuspendedForClient = false during active payment_required cooldown, want true")
+	}
+
+	// Once SuspendedUntil passes, the timed suspension expires automatically.
+	r.models[modelID].SuspendedUntil["opengateway-key"] = time.Now().Add(-time.Second)
+	if got := r.GetModelCount(modelID); got != 1 {
+		t.Errorf("GetModelCount after payment_required expiry = %d, want 1", got)
+	}
+	if r.IsModelSuspendedForClient("opengateway-key", modelID) {
+		t.Error("IsModelSuspendedForClient = true after SuspendedUntil elapsed, want false")
+	}
+
+	// Paired with a non-quota manual suspension, the model stays hidden while payment_required is active.
+	r.RegisterClient("opengateway-manual", "opengateway", []*ModelInfo{
+		{ID: modelID, OwnedBy: "opengateway", Type: "openai-compatibility"},
+	})
+	_, epoch = r.GetModelsAndEpochForClient("opengateway-key")
+	if !r.ApplyClientModelProjections("opengateway-key", epoch, 2, []ClientModelProjection{
+		{ModelID: modelID, Suspended: true, SuspendReason: "payment_required", SuspendedUntil: until},
+	}) {
+		t.Fatal("failed to reapply active payment_required projection")
+	}
+	_, manualEpoch := r.GetModelsAndEpochForClient("opengateway-manual")
+	if !r.ApplyClientModelProjections("opengateway-manual", manualEpoch, 1, []ClientModelProjection{
+		{ModelID: modelID, Suspended: true, SuspendReason: "manual"},
+	}) {
+		t.Fatal("failed to apply manual suspension")
+	}
+	if got := r.GetAvailableModels("openai"); len(got) != 0 {
+		t.Errorf("/v1/models listed model with payment_required + manual suspension: %v", got)
+	}
+}
+
+func TestTimedNonQuotaSuspensionAutoExpiresInCatalogAndCache(t *testing.T) {
+	r := newTestModelRegistry()
+	const modelID = "deepseek/deepseek-v4.1-flash-ultrafast"
+	r.RegisterClient("sole-client", "opengateway", []*ModelInfo{
+		{ID: modelID, OwnedBy: "opengateway", Type: "openai-compatibility"},
+	})
+	_, epoch := r.GetModelsAndEpochForClient("sole-client")
+	base := time.Now()
+	until := base.Add(30 * time.Minute)
+	if !r.ApplyClientModelProjections("sole-client", epoch, 1, []ClientModelProjection{
+		{ModelID: modelID, Suspended: true, SuspendReason: "transient upstream error", SuspendedUntil: until},
+	}) {
+		t.Fatal("failed to apply timed non-quota suspension")
+	}
+
+	if got := r.GetAvailableModels("openai"); len(got) != 0 {
+		t.Fatalf("/v1/models listed model during active non-quota suspension: %v", got)
+	}
+	if available, exp := modelRegistrationAvailability(r.models[modelID], base); available || !exp.Equal(until) {
+		t.Fatalf("modelRegistrationAvailability(before expiry) = (%v, %v), want (false, %v)", available, exp, until)
+	}
+	if available, exp := modelRegistrationAvailability(r.models[modelID], until); !available || !exp.IsZero() {
+		t.Fatalf("modelRegistrationAvailability(at expiry) = (%v, %v), want (true, zero)", available, exp)
+	}
+
+	// Simulate cache expiration at SuspendedUntil without another projection write.
+	past := time.Now().Add(-time.Second)
+	r.mutex.Lock()
+	r.models[modelID].SuspendedUntil["sole-client"] = past
+	r.availableModelsCache["openai"] = availableModelsCacheEntry{models: nil, expiresAt: past}
+	r.mutex.Unlock()
+
+	if got := r.GetAvailableModels("openai"); len(got) != 1 || got[0]["id"] != modelID {
+		t.Errorf("/v1/models did not recover model after timed suspension expired: %v", got)
+	}
+	if got := r.GetAvailableModelsByProvider("opengateway"); len(got) != 1 || got[0].ID != modelID {
+		t.Errorf("provider catalog did not recover model after timed suspension expired: %v", got)
+	}
+	if got := r.GetAvailableModelInfos(); len(got) != 1 || got[0].ID != modelID {
+		t.Errorf("metadata catalog did not recover model after timed suspension expired: %v", got)
+	}
+	if got := r.GetModelCount(modelID); got != 1 {
+		t.Errorf("GetModelCount after timed suspension expired = %d, want 1", got)
+	}
+}
