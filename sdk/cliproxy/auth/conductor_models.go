@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -235,40 +236,76 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 	}
 
 	state := existingModelState(auth, targetKey)
-	isSuspended := auth.Disabled || auth.Status == StatusDisabled
-	if auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
+	authDisabled := auth.Disabled || auth.Status == StatusDisabled
+	isSuspended := authDisabled
+	var suspendedUntil time.Time
+	if !authDisabled && auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
 		isSuspended = true
+		suspendedUntil = auth.Quota.NextRecoverAt
 	}
 	isQuotaExceeded := false
 	var suspendReason string
 	if state != nil {
-		if state.Status == StatusDisabled || state.Unavailable || (!state.NextRetryAfter.IsZero() && state.NextRetryAfter.After(now)) {
-			isSuspended = true
+		stateSuspended := false
+		if state.Status == StatusDisabled {
+			stateSuspended = true
+		} else if blocked, _, next := availabilityBlock(state.Unavailable, state.Quota.Exceeded, state.NextRetryAfter, state.Quota.NextRecoverAt, now); blocked {
+			stateSuspended = true
+			if !next.IsZero() && (suspendedUntil.IsZero() || next.After(suspendedUntil)) {
+				suspendedUntil = next
+			}
 		}
 		if state.Quota.Exceeded && (state.Quota.NextRecoverAt.IsZero() || state.Quota.NextRecoverAt.After(now)) {
 			isQuotaExceeded = true
 		}
-		if isSuspended {
-			suspendReason = cooldownReason(state.StatusMessage, state.Quota, state.LastError)
+		if stateSuspended {
+			isSuspended = true
+			if !authDisabled {
+				if state.Status == StatusDisabled {
+					suspendReason = "disabled"
+				} else {
+					suspendReason = projectionSuspendReason(state.StatusMessage, state.Quota, state.LastError)
+				}
+			}
 		}
 	}
-	if len(auth.ModelStates) == 0 && auth.Unavailable && auth.NextRetryAfter.After(now) {
+	if !authDisabled && len(auth.ModelStates) == 0 && auth.Unavailable && auth.NextRetryAfter.After(now) {
 		// With no per-model states, scheduling falls back to the credential-wide
 		// cooldown (isAuthBlockedForModel); the projection must agree with it.
 		// When states exist, unmatched models stay schedulable by design, so the
 		// credential-wide fields must not suspend them here either.
 		isSuspended = true
+		if suspendedUntil.IsZero() || auth.NextRetryAfter.After(suspendedUntil) {
+			suspendedUntil = auth.NextRetryAfter
+		}
+	}
+	if authDisabled || (state != nil && state.Status == StatusDisabled) {
+		suspendReason = "disabled"
+		suspendedUntil = time.Time{}
+	} else if state != nil && state.Unavailable && state.NextRetryAfter.IsZero() && state.Quota.NextRecoverAt.IsZero() {
+		suspendedUntil = time.Time{}
 	}
 	if isSuspended && suspendReason == "" {
-		suspendReason = cooldownReason(auth.StatusMessage, auth.Quota, auth.LastError)
+		suspendReason = projectionSuspendReason(auth.StatusMessage, auth.Quota, auth.LastError)
 	}
 
 	return registry.ClientModelProjection{
-		ModelID:       targetModel,
-		Suspended:     isSuspended,
-		SuspendReason: suspendReason,
-		QuotaExceeded: isQuotaExceeded,
+		ModelID:        targetModel,
+		Suspended:      isSuspended,
+		SuspendReason:  suspendReason,
+		SuspendedUntil: suspendedUntil,
+		QuotaExceeded:  isQuotaExceeded,
 	}
+}
+
+func projectionSuspendReason(statusMessage string, quota QuotaState, lastErr *Error) string {
+	if reason := strings.TrimSpace(quota.Reason); reason != "" {
+		return reason
+	}
+	if isCreditBalanceTooLowResultError(lastErr) || statusCodeFromResult(lastErr) == http.StatusPaymentRequired {
+		return "payment_required"
+	}
+	return cooldownReason(statusMessage, quota, lastErr)
 }
 
 func (m *Manager) stateModelForExecution(auth *Auth, routeModel, upstreamModel string, pooled bool) string {
